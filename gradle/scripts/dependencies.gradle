@@ -1,0 +1,43 @@
+repositories {
+    flatDir {
+        dirs('libs')
+    }
+    maven {
+        name = 'CleanroomMC'
+        url = 'https://maven.cleanroommc.com'
+        content {
+            includeGroup 'mezz'
+        }
+    }
+    maven {
+        name = 'CurseMaven'
+        url = 'https://cursemaven.com'
+        content {
+            includeGroup 'curse.maven'
+        }
+    }
+    maven {
+        name = 'CleanroomCurseMaven'
+        url = 'https://curse.cleanroommc.com'
+        content {
+            includeGroup 'curse.maven'
+        }
+    }
+    maven {
+        name = 'Modrinth'
+        url = 'https://api.modrinth.com/maven'
+        content {
+            includeGroup 'maven.modrinth'
+        }
+    }
+    mavenCentral()
+    mavenLocal()
+}
+
+dependencies {
+    def farmersFutureDelight = 'curse.maven:farmers-future-delight-1637097:10130971'
+    modCompileOnly(farmersFutureDelight) { transitive = false }
+    if (project.hasProperty('withFFD')) {
+        modRuntimeOnly(farmersFutureDelight) { transitive = false }
+    }
+}

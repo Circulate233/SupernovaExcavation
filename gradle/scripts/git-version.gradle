@@ -1,0 +1,28 @@
+def gitOutput = { List<String> arguments ->
+    providers.exec {
+        workingDir rootProject.projectDir
+        commandLine(['git'] + arguments)
+        ignoreExitValue = true
+    }.standardOutput.asText.get().trim()
+}
+
+def suffix = java.util.regex.Pattern.quote(minecraft_version.toString())
+def releasePattern = ~/v(\d+\.\d+\.\d+)-${suffix}/
+def historicalPattern = ~/v(\d+\.\d+\.\d+)(?:-${suffix})?/
+def headTags = gitOutput(['tag', '--points-at', 'HEAD', '--sort=-version:refname']).readLines()
+def exact = headTags.find { it ==~ releasePattern }
+if (!exact) exact = headTags.find { it ==~ /v\d+\.\d+\.\d+/ }
+def previous = gitOutput(['tag', '--merged', 'HEAD', '--sort=-version:refname'])
+    .readLines().find { it ==~ historicalPattern }
+def commit = gitOutput(['rev-parse', '--short=8', 'HEAD'])
+if (commit.isEmpty()) {
+    throw new GradleException('Git metadata is required to determine the mod version.')
+}
+def releaseTag = exact ?: previous
+def releaseVersion = releaseTag ? releaseTag.substring(1).split('-', 2)[0] : '0.0.0'
+version = exact ? releaseVersion : releaseVersion + '+' + commit
+
+tasks.register('printModVersion') {
+    def resolvedVersion = project.version.toString()
+    doLast { println(resolvedVersion) }
+}

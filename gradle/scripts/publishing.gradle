@@ -1,0 +1,50 @@
+apply from: 'gradle/scripts/helpers.gradle'
+
+setDefaultProperty('publish_to_maven', true, false)
+
+if (propertyBool('publish_to_maven')) {
+    assertProperty('maven_name')
+    assertProperty('maven_url')
+    publishing {
+        repositories {
+            maven {
+                name propertyString('maven_name').replaceAll("\\s", "")
+                url propertyString('maven_url')
+                credentials(PasswordCredentials)
+            }
+        }
+        publications {
+            mavenJava(MavenPublication) {
+                from components.java // Publish with standard artifacts
+                setGroupId(propertyString('root_package'))// Publish with root package as maven group
+                setArtifactId(propertyString('mod_id')) // Publish artifacts with mod id as the artifact id
+
+                // Custom artifact:
+                // If you want to publish a different artifact to the one outputted when building normally
+                // Create a different gradle task (Jar task), in extra.gradle
+                // Remove the 'from components.java' line above
+                // Add this line (change the task name):
+                // artifacts task_name
+            }
+        }
+    }
+}
+
+def publishTaskType = plugins.getPlugin('net.darkhax.curseforgegradle').class.classLoader
+    .loadClass('net.darkhax.curseforgegradle.TaskPublishCurseForge')
+tasks.register('publishCurseForge', publishTaskType) {
+    def releaseJar = tasks.named('reobfJar').get()
+    dependsOn releaseJar
+    apiToken = providers.environmentVariable('CURSEFORGE_TOKEN')
+    debugMode = curseforge_debug.toBoolean()
+    disableVersionDetection()
+    def artifact = upload(curseforge_project_id, releaseJar)
+    artifact.releaseType = release_type
+    artifact.changelogType = 'markdown'
+    def changelog = providers.gradleProperty('curseforge_changelog_file')
+    if (changelog.isPresent()) artifact.changelog = file(changelog.get())
+    curseforge_game_versions.split(',').each { artifact.addGameVersion(it.trim()) }
+    curseforge_mod_loaders.split(',').each { artifact.addModLoader(it.trim()) }
+    curseforge_java_versions.split(',').each { artifact.addJavaVersion(it.trim()) }
+    artifact.addEnvironment('Client', 'Server')
+}

@@ -1,0 +1,421 @@
+package com.circulation.excavation.server;
+
+import com.circulation.excavation.Settings;
+import com.circulation.excavation.SupernovaExcavation;
+import com.circulation.excavation.api.IRightClickHandler;
+import com.circulation.excavation.interaction.BucketFill;
+import com.circulation.excavation.interaction.Interactions;
+import com.circulation.excavation.network.Messages;
+import com.circulation.excavation.selection.Groups;
+import com.circulation.excavation.selection.Rules;
+import com.circulation.excavation.selection.Shape;
+import com.circulation.excavation.selection.Tools;
+import com.circulation.excavation.selection.Traversal;
+import com.circulation.excavation.world.WorldAccess;
+import net.minecraft.block.state.IBlockState;
+import net.minecraft.entity.player.EntityPlayerMP;
+import net.minecraft.item.ItemStack;
+import net.minecraft.profiler.Profiler;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.util.EnumActionResult;
+import net.minecraft.util.EnumFacing;
+import net.minecraft.util.EnumHand;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.RayTraceResult;
+import net.minecraft.util.text.TextComponentTranslation;
+import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.common.util.FakePlayer;
+import net.minecraftforge.event.entity.living.LivingDeathEvent;
+import net.minecraftforge.event.entity.player.PlayerInteractEvent;
+import net.minecraftforge.event.world.BlockEvent;
+import net.minecraftforge.event.world.WorldEvent;
+import net.minecraftforge.fml.common.FMLCommonHandler;
+import net.minecraftforge.fml.common.eventhandler.Event;
+import net.minecraftforge.fml.common.eventhandler.EventPriority;
+import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
+import net.minecraftforge.fml.common.gameevent.PlayerEvent;
+import net.minecraftforge.fml.common.gameevent.TickEvent;
+import org.jetbrains.annotations.Nullable;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+
+public final class ServerEvents {
+    public static final ServerEvents INSTANCE = new ServerEvents();
+    private final Map<UUID, Session> sessions = new LinkedHashMap<>();
+    private final ArrayList<Session> runnable = new ArrayList<>();
+    private final WorldBatch batch = new WorldBatch();
+    private final TickBudget budget = new TickBudget(batch::budgetTime);
+    private Rules rules;
+    private boolean operating;
+    private long tick;
+    private long startCost;
+
+    private ServerEvents() {
+    }
+
+    public void start() {
+        tick = 0;
+        startCost = 0;
+        rules = new Rules(Settings.server.copy());
+    }
+
+    public void reload(MinecraftServer server) {
+        if (rules == null || rules.config.sameRules(Settings.server)) return;
+        for (Session s : sessions.values()) {
+            stop(s, true);
+            s.excluded.clear();
+        }
+        rules = new Rules(Settings.server.copy());
+        for (EntityPlayerMP player : server.getPlayerList().getPlayers()) Messages.sync(player, rules.config);
+    }
+
+    public void shutdown() {
+        for (Session session : sessions.values()) stop(session, false);
+        sessions.clear();
+        runnable.clear();
+        settle();
+        batch.clear();
+        Traversal.releaseTileCache();
+        rules = null;
+    }
+
+    @SubscribeEvent
+    public void login(PlayerEvent.PlayerLoggedInEvent event) {
+        if (!(event.player instanceof EntityPlayerMP player) || player instanceof FakePlayer) return;
+        sessions.put(player.getUniqueID(), new Session());
+        Messages.sync(player, rules.config);
+    }
+
+    @SubscribeEvent
+    public void logout(PlayerEvent.PlayerLoggedOutEvent event) {
+        if (event.player.world.isRemote) return;
+        Session s = sessions.remove(event.player.getUniqueID());
+        if (s != null) stop(s, false);
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public void death(LivingDeathEvent event) {
+        if (event.getEntity() instanceof EntityPlayerMP) reset(event.getEntity().getUniqueID());
+    }
+
+    @SubscribeEvent
+    public void dimension(PlayerEvent.PlayerChangedDimensionEvent event) {
+        if (!event.player.world.isRemote) reset(event.player.getUniqueID());
+    }
+
+    @SubscribeEvent
+    public void unload(WorldEvent.Unload event) {
+        if (event.getWorld().isRemote) return;
+        for (Session s : sessions.values()) {
+            if (s.task != null && s.task.access.world == event.getWorld()) stop(s, false);
+            if (s.history != null && s.history.world == event.getWorld()) s.history = null;
+        }
+        if (batch.hasPending()) settle();
+        batch.clear(event.getWorld());
+    }
+
+    private void reset(UUID id) {
+        Session s = sessions.get(id);
+        if (s == null) return;
+        s.clicked = null;
+        stop(s, false);
+    }
+
+    public void preferences(EntityPlayerMP player, String[] blocks, String[] ores) {
+        Session s = sessions.get(player.getUniqueID());
+        if (s == null) return;
+        stop(s, true);
+        s.excluded = blocks.length == 0 && ores.length == 0 ? Groups.EMPTY : new Groups(blocks, ores);
+    }
+
+    public void input(EntityPlayerMP player, boolean left, boolean right, Shape shape, Settings.Match mode,
+                      boolean tiles, boolean reload) {
+        Session s = sessions.get(player.getUniqueID());
+        if (s == null) return;
+        if (!shape.enabled(rules.config)) shape = Shape.SHAPELESS;
+        if (reload || s.task instanceof Chain chain && (s.shape != shape || s.match != mode || s.tiles != tiles
+            || (chain.search.handler == null ? !left : !right))) stop(s, true);
+        s.left = left;
+        s.right = right;
+        s.shape = shape;
+        s.match = mode;
+        s.tiles = tiles;
+    }
+
+    public void undo(EntityPlayerMP player) {
+        Session s = sessions.get(player.getUniqueID());
+        if (s == null || s.task != null) return;
+        if (s.history == null || !s.history.valid(player, tick)) {
+            s.history = null;
+            player.sendStatusMessage(new TextComponentTranslation("nove_excavation.undo.empty"), true);
+        } else if (s.history.confirmUntil <= tick) {
+            s.history.confirmUntil = tick + 60;
+            player.sendStatusMessage(new TextComponentTranslation("nove_excavation.undo.confirm"), true);
+        } else {
+            s.task = new Undo(player, s.history);
+            s.history = null;
+        }
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public void click(PlayerInteractEvent.LeftClickBlock event) {
+        if (event.getWorld().isRemote || operating || !(event.getEntityPlayer() instanceof EntityPlayerMP player))
+            return;
+        Session s = sessions.get(player.getUniqueID());
+        if (s == null) return;
+        s.clicked = null;
+        if (s.task != null || event.getFace() == null || event.getUseItem() == Event.Result.DENY
+            || event.getUseBlock() == Event.Result.DENY) return;
+        BlockPos pos = event.getPos().toImmutable();
+        s.clicked = pos;
+        s.face = event.getFace();
+        if (!s.left || !player.isCreative()) return;
+        ItemStack held = player.getHeldItemMainhand();
+        if (held.isEmpty() || held.getItem().canDestroyBlockInCreative(player.world, pos, held, player)) return;
+        WorldAccess access = new WorldAccess(player.world);
+        IBlockState state = access.state(pos);
+        if (state == null || !eligible(player, access, pos, state, s)) return;
+        event.setCanceled(true);
+        try {
+            MinecraftForge.EVENT_BUS.post(new BlockEvent.BreakEvent(player.world, pos, state, player));
+        } finally {
+            s.clicked = null;
+        }
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public void block(BlockEvent event) {
+        if (!(event instanceof BlockEvent.BreakEvent broken) || operating || event.getWorld().isRemote) return;
+        if (!(broken.getPlayer() instanceof EntityPlayerMP player) || player instanceof FakePlayer) return;
+        Session s = sessions.get(player.getUniqueID());
+        if (s == null || s.task != null || !s.left || s.face == null || !event.getPos().equals(s.clicked)) return;
+        s.clicked = null;
+        WorldAccess access = new WorldAccess(event.getWorld());
+        if (!eligible(player, access, event.getPos(), event.getState(), s)) return;
+        Tools.Cache checks = new Tools.Cache();
+        if (checks.check(player, event.getPos(), event.getState()) == Tools.Mining.DENIED) return;
+        int xp = broken.getExpToDrop();
+        event.setCanceled(true);
+        startChain(s, player, access, event.getPos(), event.getState(), s.face, null, xp, checks);
+    }
+
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public void right(PlayerInteractEvent.RightClickBlock event) {
+        EntityPlayerMP player = manualPlayer(event);
+        if (player == null) return;
+        Session s = sessions.get(player.getUniqueID());
+        if (s == null || s.left || !s.right || event.getFace() == null) return;
+        if (rules.config.maxBlocks > 0 && BucketFill.trace(player) != null) {
+            event.setCanceled(true);
+            event.setCancellationResult(EnumActionResult.PASS);
+            return;
+        }
+        if (s.task != null) return;
+        WorldAccess access = new WorldAccess(player.world);
+        BlockPos pos = event.getPos();
+        IBlockState state = access.state(pos);
+        if (state == null || !eligible(player, access, pos, state, s)) return;
+        IRightClickHandler handler = Interactions.select(player, pos, state, event.getFace());
+        if (handler == null) return;
+        event.setCanceled(true);
+        boolean success = startChain(s, player, access, pos, state, event.getFace(), handler, 0, null);
+        event.setCancellationResult(success ? EnumActionResult.SUCCESS : EnumActionResult.FAIL);
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public void fill(PlayerInteractEvent.RightClickItem event) {
+        if (operating || event.getWorld().isRemote || event.getHand() != EnumHand.MAIN_HAND
+            || !(event.getEntityPlayer() instanceof EntityPlayerMP player) || rules.config.maxBlocks == 0) return;
+        Session s = sessions.get(player.getUniqueID());
+        if (s == null || s.left || !s.right) return;
+        RayTraceResult hit = BucketFill.trace(player);
+        if (hit == null) return;
+        event.setCanceled(true);
+        event.setCancellationResult(EnumActionResult.FAIL);
+        if (s.task != null || !Tools.available(player, rules.config)) return;
+        WorldAccess access = new WorldAccess(player.world);
+        BlockPos pos = hit.getBlockPos();
+        IBlockState state = access.state(pos);
+        if (state == null || rules.blocked(state, s.excluded) || !access.neighborsLoaded(pos)) return;
+        IRightClickHandler handler = Interactions.select(player, pos, state, hit.sideHit);
+        if (handler != null && startChain(s, player, access, pos, state, hit.sideHit, handler, 0, null))
+            event.setCancellationResult(EnumActionResult.SUCCESS);
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public void harvest(PlayerInteractEvent.RightClickBlock event) {
+        EntityPlayerMP player = manualPlayer(event);
+        if (player == null || !rules.config.singleCropHarvest || event.getFace() == null) return;
+        Session s = sessions.get(player.getUniqueID());
+        if (s == null || s.left || s.right || s.task != null) return;
+        BlockPos pos = event.getPos();
+        WorldAccess access = new WorldAccess(player.world);
+        IBlockState state = access.state(pos);
+        if (state == null || !Interactions.mature(state) || !access.neighborsLoaded(pos)
+            || !player.world.isBlockModifiable(player, pos) || !player.canPlayerEdit(pos, event.getFace(), event.getItemStack()))
+            return;
+        operating = true;
+        try {
+            if (Chain.single(player, pos, state, event.getFace(), rules.config.spawnDrops)) {
+                event.setCanceled(true);
+                event.setCancellationResult(EnumActionResult.SUCCESS);
+            }
+        } finally {
+            operating = false;
+        }
+    }
+
+    @Nullable
+    private EntityPlayerMP manualPlayer(PlayerInteractEvent.RightClickBlock event) {
+        if (event.getWorld().isRemote || operating || event.getHand() != EnumHand.MAIN_HAND
+            || !(event.getEntityPlayer() instanceof EntityPlayerMP player) || player instanceof FakePlayer
+            || player.isSpectator() || event.getUseBlock() == Event.Result.DENY
+            || event.getUseItem() == Event.Result.DENY) return null;
+        return player;
+    }
+
+    private boolean eligible(EntityPlayerMP player, WorldAccess access, BlockPos pos, IBlockState state, Session s) {
+        return rules.config.maxBlocks > 0 && Tools.available(player, rules.config)
+            && access.chunk(pos) != null && !access.air(pos, state) && !WorldAccess.fluid(state)
+            && !rules.blocked(state, s.excluded) && Traversal.pairAllowed(access, pos, state, rules, s.excluded)
+            && access.neighborsLoaded(pos);
+    }
+
+    private boolean startChain(Session s, EntityPlayerMP player, WorldAccess access, BlockPos pos, IBlockState state,
+                               EnumFacing face, @Nullable IRightClickHandler handler, int xp, @Nullable Tools.Cache checks) {
+        long start = System.nanoTime();
+        operating = true;
+        try {
+            if (!s.shape.enabled(rules.config)) s.shape = Shape.SHAPELESS;
+            Traversal search = new Traversal(player, access, pos, state, face, s.shape, rules,
+                s.excluded, s.match, s.tiles, handler);
+            Chain task = new Chain(player, search, rules.config, checks);
+            s.task = task;
+            if (!task.start(batch, xp, tick)) {
+                s.task = null;
+                task.finish();
+                return false;
+            }
+            if (handler == null) s.history = null;
+            if (task.done || !task.valid()) stop(s, true);
+            return true;
+        } catch (RuntimeException e) {
+            SupernovaExcavation.LOGGER.error("Failed to start excavation at {}", pos, e);
+            stop(s, true);
+            return false;
+        } finally {
+            startCost += System.nanoTime() - start;
+            operating = false;
+        }
+    }
+
+    @SubscribeEvent
+    public void tick(TickEvent.ServerTickEvent event) {
+        if (event.phase != TickEvent.Phase.START || rules == null) return;
+        tick++;
+        long start = System.nanoTime() - startCost;
+        startCost = 0;
+        if (sessions.isEmpty() && !batch.hasPending()) return;
+        MinecraftServer server = FMLCommonHandler.instance().getMinecraftServerInstance();
+        Profiler profiler = server.profiler;
+        profiler.startSection("nove_excavation");
+        operating = true;
+        try {
+            for (Map.Entry<UUID, Session> entry : sessions.entrySet()) {
+                Session s = entry.getValue();
+                if (s.history != null) {
+                    EntityPlayerMP player = server.getPlayerList().getPlayerByUUID(entry.getKey());
+                    if (player == null || !s.history.valid(player, tick)) s.history = null;
+                }
+                if (s.task == null) continue;
+                if (!s.task.valid()) stop(s, true);
+                else if (s.task.ready(tick)) runnable.add(s);
+            }
+            profiler.startSection("operations");
+            try {
+                budget.run(start, TimeUnit.MILLISECONDS.toNanos(rules.config.tickBudgetMillis),
+                    runnable, this::advance);
+            } finally {
+                profiler.endSection();
+            }
+        } finally {
+            runnable.clear();
+            try {
+                profiler.startSection("lighting");
+                try {
+                    batch.flushLighting();
+                } finally {
+                    profiler.endSection();
+                }
+                profiler.startSection("notifications");
+                try {
+                    batch.flushNotifications();
+                } finally {
+                    profiler.endSection();
+                }
+                if (!hasTask()) batch.releaseBuffers();
+            } finally {
+                operating = false;
+                profiler.endSection();
+            }
+        }
+    }
+
+    private boolean advance(Session s, TickBudget.Slice slice) {
+        Task task = s.task;
+        if (task == null || !task.ready(tick)) return false;
+        try {
+            boolean again = task.advance(slice, batch, tick);
+            if (s.task != task) return false;
+            if (!task.done && task.valid()) return again;
+        } catch (RuntimeException failure) {
+            SupernovaExcavation.LOGGER.error("Excavation failed for {}", task.player.getName(), failure);
+        }
+        stop(s, true);
+        return false;
+    }
+
+    private void settle() {
+        try {
+            batch.flushLighting();
+        } finally {
+            batch.flushNotifications();
+        }
+    }
+
+    private boolean hasTask() {
+        for (Session session : sessions.values()) if (session.task != null) return true;
+        return false;
+    }
+
+    private void stop(Session s, boolean keepHistory) {
+        Task task = s.task;
+        s.task = null;
+        if (!keepHistory) s.history = null;
+        if (task == null) return;
+        task.done = true;
+        task.finish();
+        if (keepHistory && task instanceof Chain chain && chain.samePlayer()) {
+            History history = chain.history;
+            if (history != null) {
+                history.expires = tick + 600;
+                s.history = history.size() == 0 ? null : history;
+            }
+        }
+    }
+
+    private static final class Session {
+        boolean left, right, tiles = true;
+        Shape shape = Shape.SHAPELESS;
+        Settings.Match match = Settings.Match.PARTIAL;
+        Groups excluded = Groups.EMPTY;
+        BlockPos clicked;
+        EnumFacing face;
+        Task task;
+        History history;
+    }
+}
