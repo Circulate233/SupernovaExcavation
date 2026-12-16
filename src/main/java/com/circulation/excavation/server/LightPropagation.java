@@ -6,22 +6,18 @@ import net.minecraft.init.Blocks;
 import net.minecraft.pathfinding.PathWorldListener;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.world.EnumSkyBlock;
+import net.minecraft.world.IWorldEventListener;
 import net.minecraft.world.ServerWorldEventHandler;
 import net.minecraft.world.World;
 import net.minecraft.world.chunk.Chunk;
 import net.minecraft.world.chunk.NibbleArray;
 import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
-import net.minecraftforge.fml.common.ObfuscationReflectionHelper;
-import org.jetbrains.annotations.Nullable;
 
-import java.lang.invoke.MethodHandle;
-import java.lang.invoke.MethodHandles;
 import java.util.Arrays;
 import java.util.List;
 
 final class LightPropagation {
     private static final int LAYER = 1 << 12;
-    private static final MethodHandle LISTENERS = listeners();
     private static final int[] SIDES = {-1, 1, -64, 64, -LAYER, LAYER};
     @SuppressWarnings("MismatchedReadAndWriteOfArray")
     private static final byte[] UNLIT = new byte[2048];
@@ -39,29 +35,13 @@ final class LightPropagation {
     private boolean local;
     private boolean immutable;
 
-    @Nullable
-    private static MethodHandle listeners() {
-        try {
-            return MethodHandles.lookup().unreflectGetter(ObfuscationReflectionHelper.findField(World.class, "field_73021_x"));
-        } catch (ReflectiveOperationException | RuntimeException ignored) {
-            return null;
-        }
-    }
-
     static boolean needsSnapshot(World world) {
-        if (LISTENERS == null) return true;
-        try {
-            List<?> listeners = (List<?>) LISTENERS.invokeExact(world);
-            for (int i = 0; i < listeners.size(); i++) {
-                Class<?> type = listeners.get(i).getClass();
-                if (type != PathWorldListener.class && type != ServerWorldEventHandler.class) return true;
-            }
-            return false;
-        } catch (Error error) {
-            throw error;
-        } catch (Throwable ignored) {
-            return true;
+        List<IWorldEventListener> listeners = world.eventListeners;
+        for (int i = 0; i < listeners.size(); i++) {
+            Class<?> type = listeners.get(i).getClass();
+            if (type != PathWorldListener.class && type != ServerWorldEventHandler.class) return true;
         }
+        return false;
     }
 
     private static boolean emptyLight(Chunk chunk, int y, boolean sky) {

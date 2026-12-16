@@ -3,16 +3,10 @@ package com.circulation.excavation;
 import com.circulation.excavation.selection.Shape;
 import net.minecraft.util.math.MathHelper;
 import net.minecraftforge.common.config.Config;
-import net.minecraftforge.common.config.ConfigCategory;
 import net.minecraftforge.common.config.ConfigManager;
-import net.minecraftforge.common.config.Configuration;
-import net.minecraftforge.common.config.Property;
 import net.minecraftforge.fml.client.event.ConfigChangedEvent;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
 
-import java.lang.invoke.MethodHandle;
-import java.lang.invoke.MethodHandles;
-import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.Locale;
 
@@ -46,29 +40,6 @@ public final class Settings {
     public static void applyLimits() {
         client.previewLimit = MathHelper.clamp(client.previewLimit, 0, MAX_BLOCKS);
         server.applyLimits();
-    }
-
-    public static void migrateMatching() {
-        try {
-            Method getter = ConfigManager.class.getDeclaredMethod("getConfiguration", String.class, String.class);
-            getter.setAccessible(true);
-            MethodHandle handle = MethodHandles.lookup().unreflect(getter);
-            Configuration config = (Configuration) handle.invokeExact(Reference.MOD_ID, Reference.MOD_ID);
-            if (config == null || !config.hasCategory("client")) return;
-            ConfigCategory category = config.getCategory("client");
-            Property mode = category.get("MatchingMode");
-            Property tiles = category.get("MatchTileEntities");
-            if (mode == null && tiles == null) return;
-            if (mode != null) client.matching = Match.parse(mode.getString());
-            if (tiles != null) client.matchTiles = tiles.getBoolean(true);
-            category.remove("MatchingMode");
-            category.remove("MatchTileEntities");
-            config.save();
-        } catch (Error e) {
-            throw e;
-        } catch (Throwable e) {
-            SupernovaExcavation.LOGGER.warn("Unable to migrate legacy matching settings", e);
-        }
     }
 
     public enum Match {

@@ -17,10 +17,7 @@ final class MatchPreferences {
         file = new File(new File(gameDir, "local"), Reference.MOD_ID + ".dat");
         try {
             NBTTagCompound data = CompressedStreamTools.read(file);
-            if (data == null) {
-                if (Settings.client.matching != Settings.Match.PARTIAL || !Settings.client.matchTiles) save();
-                return;
-            }
+            if (data == null) return;
             Settings.client.matching = Settings.Match.parse(data.getString("Match"));
             Settings.client.matchTiles = !data.hasKey("Tiles") || data.getBoolean("Tiles");
         } catch (IOException | RuntimeException e) {

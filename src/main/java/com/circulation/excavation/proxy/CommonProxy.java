@@ -19,7 +19,6 @@ import net.minecraftforge.fml.common.registry.EntityRegistry;
 public class CommonProxy {
 
     public void preInit(FMLPreInitializationEvent event) {
-        Settings.migrateMatching();
         Settings.applyLimits();
         Messages.register();
         EntityRegistry.registerModEntity(new ResourceLocation(Reference.MOD_ID, "bulk_drop"), BulkDrop.class,
