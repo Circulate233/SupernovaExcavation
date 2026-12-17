@@ -66,4 +66,16 @@ final class BlastCursor {
             centerZ + ((sign & 4) == 0 ? dz : -dz));
         return true;
     }
+
+    boolean passed(int x, int y, int z) {
+        int a = x - centerX, b = y - centerY, c = z - centerZ;
+        return a * a + b * b + c * c < dx * dx + dy * dy + dz * dz;
+    }
+
+    boolean passedNeighborhood(BlockPos pos) {
+        int x = Math.abs(pos.getX() - centerX) + 1;
+        int y = Math.abs(pos.getY() - centerY) + 1;
+        int z = Math.abs(pos.getZ() - centerZ) + 1;
+        return x * x + y * y + z * z < dx * dx + dy * dy + dz * dz;
+    }
 }

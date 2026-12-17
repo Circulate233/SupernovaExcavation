@@ -4,6 +4,8 @@ import com.circulation.excavation.Settings;
 import com.circulation.excavation.api.IRightClickHandler;
 import com.circulation.excavation.world.Sections;
 import com.circulation.excavation.world.WorldAccess;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import net.minecraft.block.Block;
 import net.minecraft.block.BlockDoublePlant;
 import net.minecraft.block.BlockTallGrass;
 import net.minecraft.block.state.IBlockState;
@@ -36,6 +38,7 @@ public final class Traversal {
     public IBlockState state;
     public int count = 1;
     private IBlockState lastStaticMatch;
+    private Long2ObjectOpenHashMap<IBlockState> neighbors;
     private int cursor = 1;
     private int discovered;
     private int stopped;
@@ -115,7 +118,39 @@ public final class Traversal {
         return count >= rules.config.maxBlocks;
     }
 
-    public boolean stillMatches(BlockPos pos, IBlockState current) {
+    public void captureNeighbors(BlockPos pos, IBlockState source) {
+        Block block = source.getBlock();
+        if (match == null || match.plant != 0 || block instanceof BlockDoublePlant
+            || block.hasTileEntity(source) || source.getPropertyKeys().isEmpty()) return;
+        if (blast != null && blast.passedNeighborhood(pos)) return;
+        for (int y = pos.getY() - 1; y <= pos.getY() + 1; y++) {
+            for (int z = pos.getZ() - 1; z <= pos.getZ() + 1; z++) {
+                for (int x = pos.getX() - 1; x <= pos.getX() + 1; x++) {
+                    if (x == pos.getX() && y == pos.getY() && z == pos.getZ()) continue;
+                    position.setPos(x, y, z);
+                    if (nearby != null ? nearby.expanded(position) : blast.passed(x, y, z)) continue;
+                    IBlockState other = access.state(position);
+                    if (other == null || other.getBlock() != block || block.hasTileEntity(other)) continue;
+                    long key = position.toLong();
+                    if (neighbors == null) neighbors = new Long2ObjectOpenHashMap<>();
+                    if (neighbors.containsKey(key)) continue;
+                    boolean accepted = !access.air(position, other) && !WorldAccess.fluid(other)
+                        && !rules.blocked(other, excluded) && match.matches(position, other);
+                    neighbors.put(key, accepted ? other : Blocks.AIR.getDefaultState());
+                }
+            }
+        }
+    }
+
+    public boolean stillMatches(BlockPos pos, IBlockState scanned, IBlockState current) {
+        if (!scanned.equals(current)) {
+            Block block = scanned.getBlock();
+            if (handler != null || block != current.getBlock() || block instanceof BlockDoublePlant
+                || block.hasTileEntity(scanned) || block.hasTileEntity(current)
+                || access.air(pos, current) || WorldAccess.fluid(current) || rules.blocked(current, excluded)
+                || block.damageDropped(scanned) != block.damageDropped(current)) return false;
+            return match == null || match.recheckChanged(pos, current);
+        }
         if (!pairAllowed(access, pos, current, rules, excluded)) return false;
         if (handler != null) return handler.matches(player, first, pos, current, face);
         return match == null || match.recheck(pos, current);
@@ -156,7 +191,11 @@ public final class Traversal {
         if (access.air(position, state)) return shape.diagonal() ? Step.END : Step.SKIP;
         if (blast != null && state.getBlock() instanceof BlockDoublePlant
             && visited.contains(position.getX(), position.getY(), position.getZ())) return Step.SKIP;
-        if (state != lastStaticMatch) {
+        IBlockState captured = neighbors == null || neighbors.isEmpty() ? null : neighbors.remove(position.toLong());
+        if (captured != null) {
+            if (captured != state && !stillMatches(position, captured, state)) return Step.SKIP;
+            state = captured;
+        } else if (state != lastStaticMatch) {
             if (WorldAccess.fluid(state) != fluidTargets || rules.blocked(state, excluded)
                 || !pairAllowed(access, position, state, rules, excluded)) return Step.SKIP;
             if (handler != null) {

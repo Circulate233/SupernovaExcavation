@@ -184,8 +184,10 @@ final class Chain extends Task {
 
     private boolean operate(WorldBatch batch, BlockPos pos, IBlockState state, boolean first, int experience) {
         Chunk chunk = access.chunk(pos);
-        if (chunk == null || !access.neighborsLoaded(pos) || !allowed(pos, search.face, tool)
-            || !state.equals(chunk.getBlockState(pos)) || !first && !search.stillMatches(pos, state)) return false;
+        if (chunk == null || !access.neighborsLoaded(pos) || !allowed(pos, search.face, tool)) return false;
+        IBlockState current = chunk.getBlockState(pos);
+        if (first ? !state.equals(current) : !search.stillMatches(pos, state, current)) return false;
+        state = current;
         if (search.handler != null) return interact(pos, state, chunk);
         Tools.Mining mining = checks.check(player, pos, state);
         if (mining == Tools.Mining.DENIED) return false;
@@ -215,7 +217,10 @@ final class Chain extends Task {
         }
         if (!valid() || done || !allowed(pos, search.face, tool) || !access.current(pos, chunk, state)) return false;
         ItemStack material = history.pick(player, pos, state);
-        if (!Placement.isStatic(state) && !access.current(pos, chunk, state)) return false;
+        if (!Placement.isStatic(state)) {
+            if (first ? !search.atLimit() : !targets.exhausted()) search.captureNeighbors(pos, state);
+            if (!access.current(pos, chunk, state)) return false;
+        }
         int extra;
         boolean success;
         FoodStats stats = player.getFoodStats();

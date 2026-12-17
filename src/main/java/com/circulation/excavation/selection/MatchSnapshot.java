@@ -76,6 +76,11 @@ final class MatchSnapshot {
             || matches(pos, state);
     }
 
+    boolean recheckChanged(BlockPos pos, IBlockState state) {
+        if (state.getBlock() != block || originalGroups != null || plant != 0) return matches(pos, state);
+        return match != Settings.Match.STRICT || unlisted.equals(unlisted(extended(state, pos)));
+    }
+
     boolean matches(BlockPos pos, IBlockState state) {
         if (originalGroups != null) {
             BitSet candidate = groups.groups(state);
