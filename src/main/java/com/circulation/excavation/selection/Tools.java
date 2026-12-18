@@ -2,51 +2,56 @@ package com.circulation.excavation.selection;
 
 import com.circulation.excavation.Settings;
 import it.unimi.dsi.fastutil.objects.Reference2ObjectOpenHashMap;
-import net.minecraft.block.Block;
-import net.minecraft.block.state.IBlockState;
-import net.minecraft.entity.player.EntityPlayer;
-import net.minecraft.item.ItemStack;
-import net.minecraft.util.math.BlockPos;
+import net.minecraft.core.BlockPos;
+import net.minecraft.tags.BlockTags;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.state.BlockState;
 
 public final class Tools {
     private Tools() {
     }
 
-    public static boolean available(EntityPlayer player, Settings.Server config) {
-        if (player.isSpectator() || !player.isEntityAlive()) return false;
-        return player.isCreative() || hasResources(player, player.getHeldItemMainhand(), config);
+    public static boolean available(Player player, Settings.Server config) {
+        if (player.isSpectator() || !player.isAlive()) return false;
+        return player.isCreative() || hasResources(player, player.getMainHandItem(), config);
     }
 
-    public static boolean hasResources(EntityPlayer player, ItemStack stack, Settings.Server config) {
-        if (config.exhaustionThousandths > 0 && player.getFoodStats().getFoodLevel() <= 0) return false;
-        return !config.preserveLastDurability || !stack.isItemStackDamageable()
-            || stack.getMaxDamage() - stack.getItemDamage() > 1;
+    public static boolean hasResources(Player player, ItemStack stack, Settings.Server config) {
+        if (config.exhaustionThousandths > 0 && player.getFoodData().getFoodLevel() <= 0) return false;
+        return !config.preserveLastDurability || !stack.isDamageableItem()
+            || stack.getMaxDamage() - stack.getDamageValue() > 1;
     }
 
-    private static Mining classify(EntityPlayer player, IBlockState state) {
-        ItemStack stack = player.getHeldItemMainhand();
-        Block block = state.getBlock();
-        String tool = block.getHarvestTool(state);
-        int level = stack.isEmpty() || tool == null ? -1 : stack.getItem().getHarvestLevel(stack, tool, player, state);
-        if (level >= 0) return level >= block.getHarvestLevel(state) ? Mining.TOOL : Mining.DENIED;
-        if (stack.isEmpty() || !stack.isItemStackDamageable())
-            return state.getMaterial().isToolNotRequired() ? Mining.HAND : Mining.DENIED;
-        return tool == null ? Mining.TOOL : Mining.DENIED;
+    private static Mining classify(Player player, BlockState state) {
+        ItemStack stack = player.getMainHandItem();
+        if (stack.isCorrectToolForDrops(state) || stack.getDestroySpeed(state) > 1F)
+            return Mining.TOOL;
+        if (state.requiresCorrectToolForDrops()) return Mining.DENIED;
+        if (stack.isEmpty() || !stack.isDamageableItem()) return Mining.HAND;
+        return state.is(BlockTags.MINEABLE_WITH_AXE) || state.is(BlockTags.MINEABLE_WITH_HOE)
+            || state.is(BlockTags.MINEABLE_WITH_PICKAXE) || state.is(BlockTags.MINEABLE_WITH_SHOVEL)
+            ? Mining.DENIED : Mining.TOOL;
     }
 
-    private static boolean harvestable(EntityPlayer player, BlockPos pos, IBlockState state) {
-        return state.getBlockHardness(player.world, pos) >= 0 && state.getBlock().canHarvestBlock(player.world, pos, player);
+    private static boolean harvestable(Player player, BlockPos pos, BlockState state) {
+        return state.getDestroySpeed(player.level(), pos) >= 0 && state.canHarvestBlock(player.level(), pos, player);
+    }
+
+    public static boolean canMine(Player player, BlockPos pos, BlockState state) {
+        return player.isCreative() || classify(player, state) != Mining.DENIED && harvestable(player, pos, state);
     }
 
     public enum Mining {DENIED, HAND, TOOL}
 
     public static final class Cache {
-        private IBlockState last;
+        private BlockState last;
         private Mining result;
         private boolean positional;
-        private Reference2ObjectOpenHashMap<IBlockState, Mining> states;
+        private Reference2ObjectOpenHashMap<BlockState, Mining> states;
 
-        public Mining check(EntityPlayer player, BlockPos pos, IBlockState state) {
+        public Mining check(Player player, BlockPos pos, BlockState state) {
             if (player.isCreative()) return Mining.TOOL;
             if (last != state) {
                 if (last != null && states == null) {
@@ -55,7 +60,7 @@ public final class Tools {
                 }
                 last = state;
                 Block block = state.getBlock();
-                positional = block.hasTileEntity(state) || !block.getClass().getName().startsWith("net.minecraft.block.");
+                positional = state.hasBlockEntity() || !block.getClass().getName().startsWith("net.minecraft.world.level.block.");
                 result = states == null ? null : states.get(state);
                 if (result == null) {
                     result = classify(player, state);

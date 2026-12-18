@@ -1,132 +1,126 @@
 package com.circulation.excavation.entity;
 
-import org.jetbrains.annotations.NotNull;
+import com.circulation.excavation.SupernovaExcavation;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.MobCategory;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.Level;
+import net.neoforged.neoforge.registries.DeferredHolder;
+import net.neoforged.neoforge.registries.DeferredRegister;
 
-import net.minecraft.entity.item.EntityItem;
-import net.minecraft.entity.player.EntityPlayer;
-import net.minecraft.item.Item;
-import net.minecraft.item.ItemStack;
-import net.minecraft.nbt.NBTTagCompound;
-import net.minecraft.network.datasync.DataParameter;
-import net.minecraft.network.datasync.DataSerializers;
-import net.minecraft.network.datasync.EntityDataManager;
-import net.minecraft.stats.StatList;
-import net.minecraft.stats.StatBase;
-import net.minecraft.world.World;
-import net.minecraftforge.event.ForgeEventFactory;
-import net.minecraftforge.fml.common.FMLCommonHandler;
+public final class BulkDrop extends ItemEntity {
+    private static final int MAX_SAVED_COUNT = 99;
+    public static final DeferredRegister<EntityType<?>> TYPES = DeferredRegister.create(Registries.ENTITY_TYPE, SupernovaExcavation.ID);
+    public static final DeferredHolder<EntityType<?>, EntityType<BulkDrop>> TYPE = TYPES.register("bulk_drop", () ->
+        EntityType.Builder.<BulkDrop>of(BulkDrop::new, MobCategory.MISC).sized(0.25F, 0.25F)
+            .clientTrackingRange(6).updateInterval(20).build(SupernovaExcavation.ID + ":bulk_drop"));
 
-public final class BulkDrop extends EntityItem {
-    private static final DataParameter<Integer> TOTAL = EntityDataManager.createKey(BulkDrop.class, DataSerializers.VARINT);
+    private ItemStack reserve = ItemStack.EMPTY;
 
-    @SuppressWarnings("unused")
-    public BulkDrop(World world) {
-        super(world);
+    public BulkDrop(EntityType<? extends ItemEntity> type, Level level) {
+        super(type, level);
     }
 
-    public BulkDrop(World world, double x, double y, double z, ItemStack stack) {
-        super(world, x, y, z, stack);
-        motionX = motionY = motionZ = 0;
-        setDefaultPickupDelay();
+    public static ItemEntity create(Level level, double x, double y, double z, ItemStack stack) {
+        ItemEntity drop = stack.getCount() > limit(stack) ? new BulkDrop(level, x, y, z, stack)
+            : new ItemEntity(level, x, y, z, stack, 0, 0, 0);
+        drop.setDefaultPickUpDelay();
+        return drop;
     }
 
-    private static int visibleLimit(ItemStack stack) {
-        return Math.min(64, Math.max(1, stack.getMaxStackSize()));
+    private BulkDrop(Level level, double x, double y, double z, ItemStack stack) {
+        this(TYPE.get(), level);
+        setPos(x, y, z);
+        setItem(stack);
+        lifespan = stack.getEntityLifespan(level);
     }
 
-    @Override
-    protected void entityInit() {
-        super.entityInit();
-        dataManager.register(TOTAL, 0);
+    private static int limit(ItemStack stack) {
+        return Math.clamp(stack.getMaxStackSize(), 1, MAX_SAVED_COUNT);
+    }
+
+    public int total() {
+        return getItem().getCount() + reserve.getCount();
     }
 
     @Override
     public void setItem(ItemStack stack) {
-        int count = stack.getCount();
-        dataManager.set(TOTAL, count);
-        int cap = count == 0 ? 0 : visibleLimit(stack);
-        if (count > cap) {
-            stack = stack.copy();
-            stack.setCount(cap);
+        if (!stack.isEmpty()) {
+            int limit = limit(stack);
+            if (stack.getCount() > limit) {
+                reserve = stack.copyWithCount(stack.getCount() - limit);
+                stack = stack.copyWithCount(limit);
+            } else if (!reserve.isEmpty() && ItemStack.isSameItemSameComponents(stack, reserve)) {
+                int moved = Math.min(limit - stack.getCount(), reserve.getCount());
+                stack.grow(moved);
+                reserve.shrink(moved);
+            } else {
+                reserve = ItemStack.EMPTY;
+            }
         }
         super.setItem(stack);
     }
 
-    public int total() {
-        return dataManager.get(TOTAL);
-    }
-
     @Override
-    public void searchForOtherItemsNearby() {
-    }
-
-    @Override
-    public void writeEntityToNBT(@NotNull NBTTagCompound tag) {
-        super.writeEntityToNBT(tag);
-        tag.setInteger("Quantity", total());
-    }
-
-    @Override
-    public void readEntityFromNBT(@NotNull NBTTagCompound tag) {
-        super.readEntityFromNBT(tag);
-        if (!isDead && tag.hasKey("Quantity", 3)) {
-            int amount = tag.getInteger("Quantity");
-            if (amount <= 0) setDead();
-            else dataManager.set(TOTAL, amount);
-        }
-    }
-
-    @Override
-    public void onCollideWithPlayer(@NotNull EntityPlayer player) {
-        if (world.isRemote || cannotPickup() || isDead || getItem().isEmpty()) return;
-        if (getOwner() != null && lifespan - age > 200 && !getOwner().equals(player.getName())) return;
-        int remaining = total();
-        if (remaining == getItem().getCount()) {
-            super.onCollideWithPlayer(player);
-            int left = isDead ? 0 : getItem().getCount();
-            if (remaining != left) {
-                dataManager.set(TOTAL, left);
-                if (!isDead) super.setItem(getItem());
-            }
+    public void remove(RemovalReason reason) {
+        if (reason == RemovalReason.DISCARDED && getItem().isEmpty() && !reserve.isEmpty()) {
+            super.setItem(reserve.split(limit(reserve)));
             return;
         }
-        ItemStack template = getItem().copy();
-        Item item = template.getItem();
-        int cap = visibleLimit(template);
-        int accepted = 0;
-        while (remaining > 0 && !isDead) {
-            ItemStack visible = getItem();
-            int offered = visible.getCount();
-            int result = ForgeEventFactory.onItemPickup(this, player);
-            int moved = offered - getItem().getCount();
-            if (result < 0 && moved == 0) break;
-            if (result == 0 && !getItem().isEmpty()) player.inventory.addItemStackToInventory(getItem());
-            moved = Math.min(remaining, offered - getItem().getCount());
-            if (moved <= 0) break;
-            remaining -= moved;
-            accepted += moved;
-            ItemStack picked = remaining == 0 ? template : template.copy();
-            picked.setCount(moved);
-            FMLCommonHandler.instance().firePlayerItemPickupEvent(player, this, picked);
-            if (remaining > 0) {
-                if (result != 0 || getItem() != visible) {
-                    template.setCount(remaining);
-                    setItem(template);
-                    break;
-                }
-                visible.setCount(Math.min(remaining, cap));
-                dataManager.set(TOTAL, remaining);
-                super.setItem(visible);
-            }
-            if (result != 0 || moved < offered || player.isCreative()) break;
+        super.remove(reason);
+    }
+
+    @Override
+    public void playerTouch(Player player) {
+        if (reserve.isEmpty() || level().isClientSide) {
+            super.playerTouch(player);
+            return;
         }
-        if (accepted == 0) return;
-        StatBase pickedUp = StatList.getObjectsPickedUpStats(item);
-        if (pickedUp != null) player.addStat(pickedUp, accepted);
-        if (remaining == 0) {
-            dataManager.set(TOTAL, 0);
-            player.onItemPickup(this, accepted);
-            setDead();
+        ItemStack stack = getItem();
+        ItemStack stored = reserve;
+        reserve = ItemStack.EMPTY;
+        stack.grow(stored.getCount());
+        try {
+            super.playerTouch(player);
+        } finally {
+            if (!isRemoved() && getItem() == stack && !stack.isEmpty()) {
+                int limit = limit(stack);
+                if (stack.getCount() > limit) {
+                    int extra = stack.getCount() - limit;
+                    if (ItemStack.isSameItemSameComponents(stack, stored)) stored.setCount(extra);
+                    else stored = stack.copyWithCount(extra);
+                    stack.setCount(limit);
+                    reserve = stored;
+                }
+            }
+        }
+    }
+
+    @Override
+    public void addAdditionalSaveData(CompoundTag tag) {
+        ItemStack stack = getItem();
+        int count = stack.getCount();
+        if (count > MAX_SAVED_COUNT) stack.setCount(1);
+        try {
+            super.addAdditionalSaveData(tag);
+            if (count > MAX_SAVED_COUNT || !reserve.isEmpty()) tag.putInt("Quantity", count + reserve.getCount());
+        } finally {
+            if (count > MAX_SAVED_COUNT) stack.setCount(count);
+        }
+    }
+
+    @Override
+    public void readAdditionalSaveData(CompoundTag tag) {
+        reserve = ItemStack.EMPTY;
+        super.readAdditionalSaveData(tag);
+        if (!getItem().isEmpty() && tag.contains("Quantity", 3)) {
+            reserve = ItemStack.EMPTY;
+            setItem(getItem().copyWithCount(tag.getInt("Quantity")));
+            if (getItem().isEmpty()) discard();
         }
     }
 }

@@ -1,8 +1,8 @@
 package com.circulation.excavation.server;
 
 import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
-import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.ChunkPos;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.ChunkPos;
 
 final class PlacementOrder {
     private final History history;
@@ -24,13 +24,14 @@ final class PlacementOrder {
 
     boolean prepare(TickBudget.Slice slice) {
         while (indexed < next.length) {
-            if (!slice.available()) return false;
-            int y = history.position(indexed).getY() - history.minY;
+            if ((indexed & 31) == 0 && !slice.available()) return false;
+            int y = BlockPos.getY(history.packedPosition(indexed)) - history.minY;
             next[indexed] = levels[y];
             levels[y] = ++indexed;
         }
+        int steps = 0;
         while (height < levels.length) {
-            if (!slice.available()) return false;
+            if ((steps++ & 31) == 0 && !slice.available()) return false;
             int node = levels[height];
             if (node == 0) {
                 height++;
@@ -39,8 +40,8 @@ final class PlacementOrder {
             int index = node - 1;
             levels[height] = next[index];
             if (Placement.isStatic(history.state(index))) {
-                BlockPos pos = history.position(index);
-                int x = pos.getX(), z = pos.getZ();
+                long pos = history.packedPosition(index);
+                int x = BlockPos.getX(pos), z = BlockPos.getZ(pos);
                 long key = ChunkPos.asLong(x >> 3, z >> 3);
                 Columns columns = regions.get(key);
                 if (columns == null) {

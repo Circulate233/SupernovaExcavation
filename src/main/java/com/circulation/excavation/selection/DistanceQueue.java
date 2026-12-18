@@ -1,6 +1,6 @@
 package com.circulation.excavation.selection;
 
-import net.minecraft.util.math.BlockPos;
+import net.minecraft.core.BlockPos;
 
 import java.util.Arrays;
 import java.util.BitSet;
@@ -72,7 +72,7 @@ final class DistanceQueue {
         local.clear(first);
         int offset = OFFSETS[first >>> 3];
         int dx = offset >>> 16 & 255, dy = offset >>> 8 & 255, dz = offset & 255;
-        pos.setPos(center.getX() + ((first & 1) == 0 ? dx : -dx),
+        pos.set(center.getX() + ((first & 1) == 0 ? dx : -dx),
             center.getY() + ((first & 2) == 0 ? dy : -dy),
             center.getZ() + ((first & 4) == 0 ? dz : -dz));
         return true;
@@ -96,12 +96,12 @@ final class DistanceQueue {
                 i = parent;
             }
             distance[i] = priority;
-            coordinates[i] = pos.toLong();
+            coordinates[i] = pos.asLong();
         }
 
         boolean poll(BlockPos.MutableBlockPos pos) {
             if (size == 0) return false;
-            pos.setPos(BlockPos.fromLong(coordinates[0]));
+            pos.set(coordinates[0]);
             if (--size == 0) return true;
             int i = 0;
             while (i < size / 2) {

@@ -1,90 +1,48 @@
 package com.circulation.excavation.server;
 
-import net.minecraft.enchantment.EnchantmentHelper;
-import net.minecraft.enchantment.EnchantmentMending;
-import net.minecraft.entity.item.EntityXPOrb;
-import net.minecraft.entity.player.EntityPlayerMP;
-import net.minecraft.init.Enchantments;
-import net.minecraft.inventory.EntityEquipmentSlot;
-import net.minecraft.item.ItemStack;
-import net.minecraft.network.play.server.SPacketSetExperience;
+import net.minecraft.network.protocol.game.ClientboundSetExperiencePacket;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.enchantment.EnchantmentEffectComponents;
+import net.minecraft.world.item.enchantment.EnchantmentHelper;
 
 final class Experience {
-    private static final EntityEquipmentSlot[] SLOTS = EntityEquipmentSlot.values();
+    private Experience() {}
 
-    private Experience() {
-    }
-
-    private static boolean hasMending(EntityPlayerMP player) {
-        if (Enchantments.MENDING.getClass() != EnchantmentMending.class) return true;
-        for (EntityEquipmentSlot slot : SLOTS) {
-            ItemStack stack = player.getItemStackFromSlot(slot);
-            if (!stack.isEmpty() && stack.isItemEnchanted()
-                && EnchantmentHelper.getEnchantmentLevel(Enchantments.MENDING, stack) > 0) return true;
-        }
-        return false;
-    }
-
-    static void give(EntityPlayerMP player, int amount) {
-        if (!hasMending(player)) {
-            credit(player, amount);
-            return;
-        }
-        int grant = 0;
+    static void give(ServerPlayer player, int amount) {
         while (amount > 0) {
-            int points = EntityXPOrb.getXPSplit(amount);
-            amount -= points;
-            ItemStack tool = EnchantmentHelper.getEnchantedItem(Enchantments.MENDING, player);
-            if (!tool.isEmpty() && tool.isItemDamaged()) {
-                float ratio = tool.getItem().getXpRepairRatio(tool);
-                if (ratio > 0) {
-                    int repaired = Math.min(average(player, points * ratio), tool.getItemDamage());
-                    tool.setItemDamage(tool.getItemDamage() - repaired);
-                    points -= average(player, repaired / ratio);
-                }
-            }
-            grant += Math.max(0, points);
+            var choice = EnchantmentHelper.getRandomItemWith(EnchantmentEffectComponents.REPAIR_WITH_XP, player, ItemStack::isDamaged);
+            if (choice.isEmpty()) break;
+            ItemStack stack = choice.get().itemStack();
+            int potential = EnchantmentHelper.modifyDurabilityToRepairFromXp(player.serverLevel(), stack,
+                (int) (amount * stack.getXpRepairRatio()));
+            int repair = Math.min(stack.getDamageValue(), potential);
+            if (repair <= 0) break;
+            stack.setDamageValue(stack.getDamageValue() - repair);
+            amount -= (int) ((long) repair * amount / potential);
         }
-        if (grant > 0) credit(player, grant);
+        if (amount > 0) player.giveExperiencePoints(amount);
     }
 
-    private static void credit(EntityPlayerMP player, int amount) {
-        player.addExperience(amount);
-        int capacity = player.xpBarCap();
-        if (capacity <= 0) return;
-        float progress = player.experience * capacity;
-        int points = Math.round(progress);
-        if (Math.abs(progress - points) > 2F * Math.ulp((float) capacity)) return;
-        if (points == capacity) {
-            player.experience = 0F;
-            player.addExperienceLevel(1);
-        } else player.experience = (float) points / capacity;
-    }
-
-    private static int average(EntityPlayerMP player, float value) {
-        int base = (int) value;
-        return base + (player.getRNG().nextFloat() < value - base ? 1 : 0);
-    }
-
-    static long available(EntityPlayerMP player) {
+    static long available(ServerPlayer player) {
         long level = player.experienceLevel;
         long base = level <= 16 ? level * (level + 6)
             : level <= 31 ? (5 * level * level - 81 * level + 720) / 2
             : (9 * level * level - 325 * level + 4440) / 2;
-        return base + Math.round(player.experience * player.xpBarCap());
+        return base + Math.round(player.experienceProgress * player.getXpNeededForNextLevel());
     }
 
-    static void take(EntityPlayerMP player, int amount) {
-        int left = Math.round(player.experience * player.xpBarCap()) - amount;
+    static void take(ServerPlayer player, int amount) {
+        int left = Math.round(player.experienceProgress * player.getXpNeededForNextLevel()) - amount;
         while (left < 0 && player.experienceLevel > 0) {
             player.experienceLevel--;
-            left += player.xpBarCap();
+            left += player.getXpNeededForNextLevel();
         }
-        player.experience = Math.max(0, left) / (float) player.xpBarCap();
-        player.experienceTotal = Math.max(0, player.experienceTotal - amount);
+        player.experienceProgress = Math.max(0, left) / (float) player.getXpNeededForNextLevel();
+        player.totalExperience = Math.max(0, player.totalExperience - amount);
     }
 
-    static void sync(EntityPlayerMP player) {
-        player.connection.sendPacket(new SPacketSetExperience(player.experience, player.experienceTotal, player.experienceLevel));
+    static void sync(ServerPlayer player) {
+        player.connection.send(new ClientboundSetExperiencePacket(player.experienceProgress, player.totalExperience, player.experienceLevel));
     }
 }

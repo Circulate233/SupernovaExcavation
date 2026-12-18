@@ -2,6 +2,7 @@ package com.circulation.excavation.world;
 
 import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import net.minecraft.core.BlockPos;
 
 import java.util.function.BiConsumer;
 
@@ -11,8 +12,7 @@ public final class Sections {
     private long[] bits;
 
     public static long key(int x, int y, int z) {
-        return ((long) (x >> 4) & 0x3ffffffL) << 38
-            | ((long) (y >> 4) & 4095L) << 26 | (z >> 4) & 0x3ffffffL;
+        return BlockPos.asLong(x >> 4, y >> 4, z >> 4);
     }
 
     public static int local(int x, int y, int z) {
@@ -62,22 +62,7 @@ public final class Sections {
         return copy;
     }
 
-    public boolean hasSection(int x, int y, int z) {
-        return sections.containsKey(key(x, y, z));
-    }
-
     public void forEach(BiConsumer<Long, long[]> action) {
         sections.forEach(action);
-    }
-
-    public boolean intersects(int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
-        long count = (long) ((maxX >> 4) - (minX >> 4) + 1) * ((maxY >> 4) - (minY >> 4) + 1)
-            * ((maxZ >> 4) - (minZ >> 4) + 1);
-        if (count > 512) return true;
-        for (int x = minX >> 4; x <= maxX >> 4; x++)
-            for (int y = minY >> 4; y <= maxY >> 4; y++)
-                for (int z = minZ >> 4; z <= maxZ >> 4; z++)
-                    if (hasSection(x << 4, y << 4, z << 4)) return true;
-        return false;
     }
 }

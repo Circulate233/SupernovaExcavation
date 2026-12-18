@@ -2,13 +2,13 @@ name: Release
 
 on:
   push:
-    tags: [ 'v*-1.12.2' ]
+    tags: [ 'v*-1.21.1' ]
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
-  JDK_ENV: JAVA_HOME_8_X64,JAVA_HOME_16_X64,JAVA_HOME_25_X64
+  JDK_ENV: JAVA_HOME_21_X64
   CURSEFORGE_TOKEN: ${{ secrets.CURSEFORGE_TOKEN }}
-  VERSION: '1.12.2'
+  VERSION: '1.21.1'
 
 permissions:
   contents: write
@@ -25,10 +25,7 @@ jobs:
         uses: actions/setup-java@v6
         with:
           distribution: zulu
-          java-version: |
-            8
-            16
-            25
+          java-version: '21'
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6
@@ -39,8 +36,8 @@ jobs:
       - name: Resolve release metadata
         run: |
           mod_id=$(grep -E '^mod_id' gradle.properties | cut -d'=' -f2 | tr -d ' ')
-          if [[ ! "${GITHUB_REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-1\.12\.2$ ]]; then
-            echo "::error::Expected a v<major>.<minor>.<patch>-1.12.2 release tag."
+          if [[ ! "${GITHUB_REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-1\.21\.1$ ]]; then
+            echo "::error::Expected a v<major>.<minor>.<patch>-1.21.1 release tag."
             exit 1
           fi
           mod_version=$(./gradlew -q printModVersion -Dorg.gradle.java.installations.fromEnv="${JDK_ENV}")

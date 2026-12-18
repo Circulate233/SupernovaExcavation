@@ -2,13 +2,11 @@ package com.circulation.excavation.client;
 
 import com.circulation.excavation.Settings;
 import com.circulation.excavation.selection.Shape;
+import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.FontRenderer;
-import net.minecraft.client.gui.Gui;
-import net.minecraft.client.gui.ScaledResolution;
-import net.minecraft.client.renderer.GlStateManager;
-import net.minecraft.client.resources.I18n;
-import net.minecraft.client.settings.KeyBinding;
+import net.minecraft.client.gui.Font;
+import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.resources.language.I18n;
 
 final class Hud {
     private static final int[][] ICONS = {
@@ -21,12 +19,18 @@ final class Hud {
         {0x000, 0x03e, 0x00e, 0x016, 0x02a, 0x050, 0x0a0, 0x140, 0x280, 0x500, 0x600, 0x000}
     };
 
+    private Shape current;
+    private final MatchPreferences preferences;
+
+    Hud(MatchPreferences preferences) {
+        this.preferences = preferences;
+    }
     private final Column shapes = new Column(5);
     private final Column blocks = new Column(3);
     private final String[] shortcuts = new String[4];
     private final String[] details = new String[4];
 
-    private static void icon(Shape shape, int x, int y, int color) {
+    private static void icon(GuiGraphics gui, Shape shape, int x, int y, int color) {
         int[] rows = ICONS[shape.ordinal()];
         for (int row = 0; row < rows.length; row++) {
             int bits = rows[row];
@@ -37,102 +41,103 @@ final class Hud {
                 }
                 int start = i++;
                 while (i < 12 && (bits & (2048 >> i)) != 0) i++;
-                Gui.drawRect(x + start, y + row, x + i, y + row + 1, color);
+                gui.fill(x + start, y + row, x + i, y + row + 1, color);
             }
         }
     }
 
-    void draw(Minecraft mc, ScaledResolution resolution, Settings.Server config, Preview preview,
-              int active, KeyBinding match, KeyBinding tiles, KeyBinding undo) {
-        FontRenderer font = mc.fontRenderer;
-        int cx = resolution.getScaledWidth() / 2;
-        int cy = resolution.getScaledHeight() / 2;
-        Shape shape = Settings.client.shape;
-        String title = I18n.format(shape.translation);
+    void draw(Minecraft mc, GuiGraphics gui, Settings.Server config, Preview preview,
+              int active, KeyMapping match, KeyMapping tiles, KeyMapping undo, Shape selected) {
+        current = selected;
+        Font font = mc.font;
+        int cx = gui.guiWidth() / 2;
+        int cy = gui.guiHeight() / 2;
+        Shape shape = current;
+        String title = I18n.get(shape.translation);
         String count = preview.total + (preview.capped ? "+" : "");
-        String description = preview.action == null ? I18n.format("nove_excavation.action.mine", count)
-            : I18n.format(preview.action.translationKey(), count);
+        String description = preview.action == null ? I18n.get("nove_excavation.action.mine", count)
+            : I18n.get(preview.action.translationKey(), count);
         int x = cx + 17;
-        int width = Math.max(17 + font.getStringWidth(title), font.getStringWidth(description));
-        int left = x + (width - 17 - font.getStringWidth(title)) / 2;
-        icon(shape, left + 1, cy - 6, 0xaa171717);
-        icon(shape, left, cy - 7, 0xffeeeeee);
-        font.drawStringWithShadow(title, left + 17, cy - 4, 0xffffff);
-        if (Settings.client.previewLimit != 0)
-            font.drawStringWithShadow(description, x + (width - font.getStringWidth(description)) / 2F, cy + 10, 0xaff08b);
-        hints(mc, resolution, active, match, tiles, undo, preview.action == null);
-        if (active != 0) columns(font, cx, cy, active, config);
+        int width = Math.max(17 + font.width(title), font.width(description));
+        int left = x + (width - 17 - font.width(title)) / 2;
+        icon(gui, shape, left + 1, cy - 6, 0xaa171717);
+        icon(gui, shape, left, cy - 7, 0xffeeeeee);
+        gui.drawString(font, title, left + 17, cy - 4, 0xffffff);
+        if (Settings.PREVIEW.get() != 0)
+            gui.drawString(font, description, x + (width - font.width(description)) / 2, cy + 10, 0xaff08b);
+        hints(mc, gui, active, match, tiles, undo, preview.action == null);
+        if (active != 0) columns(gui, font, cx, cy, active, config);
     }
 
-    private void hints(Minecraft mc, ScaledResolution resolution, int active, KeyBinding match, KeyBinding tiles,
-                       KeyBinding undo, boolean mining) {
-        FontRenderer font = mc.fontRenderer;
+    private void hints(Minecraft mc, GuiGraphics gui, int active, KeyMapping match, KeyMapping tiles,
+                       KeyMapping undo, boolean mining) {
+        Font font = mc.font;
         int rows = mining ? 4 : 1;
-        shortcuts[0] = I18n.format("nove_excavation.hint.sneak", mc.gameSettings.keyBindSneak.getDisplayName());
-        details[0] = I18n.format("nove_excavation.hint.shape");
+        shortcuts[0] = I18n.get("nove_excavation.hint.sneak", mc.options.keyShift.getTranslatedKeyMessage().getString());
+        details[0] = I18n.get("nove_excavation.hint.shape");
         String note = null;
         if (mining) {
-            shortcuts[1] = I18n.format("nove_excavation.hint.scroll", match.getDisplayName());
-            shortcuts[2] = I18n.format("nove_excavation.hint.press", tiles.getDisplayName());
-            shortcuts[3] = I18n.format("nove_excavation.hint.twice", undo.getDisplayName());
-            details[1] = I18n.format(Settings.client.matching.translation + ".scope");
-            details[2] = I18n.format(Settings.client.matchTiles ? "nove_excavation.tiles.strict" : "nove_excavation.tiles.ignore");
-            details[3] = I18n.format("nove_excavation.hint.undo");
-            if (!Settings.client.shape.usesMatching()) note = I18n.format("nove_excavation.hint.fixed");
-            else if ((active & Controls.MATCH) != 0) note = I18n.format("nove_excavation.hint.groups");
+            shortcuts[1] = I18n.get("nove_excavation.hint.scroll", match.getTranslatedKeyMessage().getString());
+            shortcuts[2] = I18n.get("nove_excavation.hint.press", tiles.getTranslatedKeyMessage().getString());
+            shortcuts[3] = I18n.get("nove_excavation.hint.twice", undo.getTranslatedKeyMessage().getString());
+            details[1] = I18n.get(preferences.mode.translation + ".scope");
+            details[2] = I18n.get(preferences.tiles ? "nove_excavation.tiles.strict" : "nove_excavation.tiles.ignore");
+            details[3] = I18n.get("nove_excavation.hint.undo");
+            if (!current.usesMatching()) note = I18n.get("nove_excavation.hint.fixed");
+            else if ((active & Controls.MATCH) != 0) note = I18n.get("nove_excavation.hint.groups");
         }
         int keyWidth = 0, detailWidth = 0;
         for (int i = 0; i < rows; i++) {
-            keyWidth = Math.max(keyWidth, font.getStringWidth(shortcuts[i]));
-            detailWidth = Math.max(detailWidth, font.getStringWidth(details[i]));
+            keyWidth = Math.max(keyWidth, font.width(shortcuts[i]));
+            detailWidth = Math.max(detailWidth, font.width(details[i]));
         }
         int detailX = keyWidth + 11;
-        boolean matching = Settings.client.shape.usesMatching();
+        boolean matching = current.usesMatching();
         int width = detailX + detailWidth + 4;
-        if (note != null) width = Math.max(width, 8 + font.getStringWidth(note));
-        float scale = Math.min(1F, (resolution.getScaledWidth() - 6F) / width);
-        GlStateManager.pushMatrix();
+        if (note != null) width = Math.max(width, 8 + font.width(note));
+        float scale = Math.min(1F, (gui.guiWidth() - 6F) / width);
+        gui.pose().pushPose();
         try {
-            GlStateManager.translate(3 + Settings.client.hintOffsetX, 3 + Settings.client.hintOffsetY, Settings.client.hintOffsetZ);
-            GlStateManager.scale(scale, scale, 1F);
-            Gui.drawRect(0, 0, width, 2 + rows * 12 + (note == null ? 0 : 12), 0x99000000);
+            gui.pose().translate(3 + Settings.X.get(), 3 + Settings.Y.get(), Settings.Z.get());
+            gui.pose().scale(scale, scale, 1F);
+            gui.fill(0, 0, width, 2 + rows * 12 + (note == null ? 0 : 12), 0x99000000);
             for (int i = 0; i < rows; i++) {
                 int y = 3 + i * 12;
-                boolean held = i == 3 ? undo.isKeyDown() : i == 2 ? tiles.isKeyDown() : (active & (1 << i)) != 0;
-                font.drawStringWithShadow(shortcuts[i], 3, y, held ? 0xffdf83 : 0xeeeeee);
-                font.drawStringWithShadow(details[i], detailX, y, i == 0 || i == 3 || matching ? 0xaff08b : 0xbfc8d1);
+                boolean held = i == 3 ? undo.isDown() : i == 2 ? tiles.isDown() : (active & (1 << i)) != 0;
+                gui.drawString(font, shortcuts[i], 3, y, held ? 0xffdf83 : 0xeeeeee);
+                gui.drawString(font, details[i], detailX, y, i == 0 || i == 3 || matching ? 0xaff08b : 0xbfc8d1);
             }
-            if (note != null) font.drawStringWithShadow(note, 3, 3 + rows * 12, 0xbfc8d1);
+            if (note != null) gui.drawString(font, note, 3, 3 + rows * 12, 0xbfc8d1);
         } finally {
-            GlStateManager.popMatrix();
+            gui.pose().popPose();
         }
     }
 
-    private void columns(FontRenderer font, int cx, int cy, int active, Settings.Server config) {
+    private void columns(GuiGraphics gui, Font font, int cx, int cy, int active, Settings.Server config) {
         int width = 0;
         if ((active & Controls.SHAPE) != 0) {
-            Shape shape = Settings.client.shape.next(-1, config).next(-1, config);
+            Shape shape = current.next(-1, config).next(-1, config);
             for (int i = 0; i < 5; i++) {
-                shapes.labels[i] = I18n.format(shape.translation);
+                shapes.labels[i] = I18n.get(shape.translation);
                 shape = shape.next(1, config);
             }
             width += shapes.measure(font, 2);
         }
         if ((active & Controls.MATCH) != 0) {
-            Settings.Match mode = Settings.client.matching;
-            for (int i = 0; i < 3; i++) blocks.labels[i] = I18n.format(mode.next(i - 1).translation);
+            Settings.Match mode = preferences.mode;
+            for (int i = 0; i < 3; i++) blocks.labels[i] = I18n.get(Settings.Match.values()[Math.floorMod(mode.ordinal() + i - 1, 3)].translation);
             width += blocks.measure(font, 1);
         }
         float scale = Math.min(1F, (cx - 12F) / width);
-        GlStateManager.pushMatrix();
+        gui.pose().pushPose();
         try {
-            GlStateManager.translate(cx - 12, cy, 0);
-            GlStateManager.scale(scale, scale, 1F);
+            gui.pose().translate(cx - 12, cy, 0);
+            gui.pose().scale(scale, scale, 1F);
             int right = 0;
-            if ((active & Controls.SHAPE) != 0) right = shapes.draw(font, right);
-            if ((active & Controls.MATCH) != 0) blocks.draw(font, right);
+            if ((active & Controls.SHAPE) != 0) right = shapes.draw(gui, font, right);
+            if ((active & Controls.MATCH) != 0) blocks.draw(gui, font, right);
         } finally {
-            GlStateManager.popMatrix();
+            gui.pose().popPose();
         }
     }
 
@@ -146,24 +151,24 @@ final class Hud {
             widths = new int[size];
         }
 
-        int measure(FontRenderer font, int selected) {
+        int measure(Font font, int selected) {
             this.selected = selected;
             width = 0;
             for (int i = 0; i < labels.length; i++) {
                 labels[i] += i == selected ? "  >" : "   ";
-                widths[i] = font.getStringWidth(labels[i]);
+                widths[i] = font.width(labels[i]);
                 width = Math.max(width, widths[i] + 5);
             }
             return width + 4;
         }
 
-        int draw(FontRenderer font, int right) {
+        int draw(GuiGraphics gui, Font font, int right) {
             for (int i = 0; i < labels.length; i++) {
                 int left = right - widths[i] - 5;
                 int y = (i - selected) * 12;
                 boolean current = i == selected;
-                Gui.drawRect(left, y - 6, right, y + 6, current ? 0xa018191a : 0x651f2022);
-                font.drawStringWithShadow(labels[i], left + 3, y - 4, current ? 0xffffff : 0xb7b7b7);
+                gui.fill(left, y - 6, right, y + 6, current ? 0xa018191a : 0x651f2022);
+                gui.drawString(font, labels[i], left + 3, y - 4, current ? 0xffffff : 0xb7b7b7);
             }
             return right - width - 4;
         }

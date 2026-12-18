@@ -1,17 +1,17 @@
 package com.circulation.excavation.server;
 
 import com.circulation.excavation.world.WorldAccess;
-import net.minecraft.block.state.IBlockState;
-import net.minecraft.entity.player.EntityPlayerMP;
-import net.minecraft.entity.player.InventoryPlayer;
-import net.minecraft.init.Blocks;
-import net.minecraft.item.ItemStack;
-import net.minecraft.util.EnumFacing;
-import net.minecraft.util.EnumHand;
-import net.minecraft.util.math.BlockPos;
-import net.minecraft.world.chunk.Chunk;
-import net.minecraftforge.common.util.BlockSnapshot;
-import net.minecraftforge.event.ForgeEventFactory;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.phys.shapes.CollisionContext;
+import net.neoforged.neoforge.common.util.BlockSnapshot;
+import net.neoforged.neoforge.event.EventHooks;
 
 import java.util.Arrays;
 
@@ -22,8 +22,8 @@ final class Undo extends Task {
     private int lastSlot = -1;
     private boolean experienceChanged;
 
-    Undo(EntityPlayerMP player, History history) {
-        super(player, new WorldAccess(player.world));
+    Undo(ServerPlayer player, History history) {
+        super(player, new WorldAccess(player.serverLevel()));
         this.history = history;
         order = new PlacementOrder(history);
     }
@@ -50,21 +50,22 @@ final class Undo extends Task {
 
     private boolean place(int index, WorldBatch batch) {
         BlockPos pos = history.position(index);
-        Chunk chunk = access.chunk(pos);
+        LevelChunk chunk = access.chunk(pos);
         if (chunk == null || !access.neighborsLoaded(pos)) return false;
-        IBlockState current = chunk.getBlockState(pos);
-        if (current.getBlock() != Blocks.AIR) return false;
+        BlockState current = chunk.getBlockState(pos);
+        if (current.getBlock() != Blocks.AIR || !history.state(index).canSurvive(access.world, pos)
+            || !access.world.isUnobstructed(history.state(index), pos, CollisionContext.empty())) return false;
         ItemStack material = history.material(index);
-        IBlockState desired = history.state(index);
-        IBlockState upper = history.upperHalf(index);
-        BlockPos above = upper == null ? null : pos.up();
+        BlockState desired = history.state(index);
+        BlockState upper = history.upperHalf(index);
+        BlockPos above = upper == null ? null : pos.above();
         if (upper != null && (access.chunk(above) != chunk || !access.neighborsLoaded(above)
             || chunk.getBlockState(above).getBlock() != Blocks.AIR
-            || !allowed(above, EnumFacing.UP, material) || !desired.getBlock().canPlaceBlockAt(access.world, pos)))
+            || !allowed(above, Direction.UP, material) || !desired.canSurvive(access.world, pos)))
             return false;
         int cost = history.experience(index);
         boolean free = mode.isCreative();
-        if (!allowed(pos, EnumFacing.UP, material) || !free && cost > 0 && Experience.available(player) < cost)
+        if (!allowed(pos, Direction.UP, material) || !free && cost > 0 && Experience.available(player) < cost)
             return false;
 
         ItemStack payment = ItemStack.EMPTY;
@@ -72,18 +73,18 @@ final class Undo extends Task {
         if (!free) {
             lastSlot = find(material);
             if (lastSlot < 0) return false;
-            ItemStack stack = player.inventory.mainInventory.get(lastSlot);
+            ItemStack stack = player.getInventory().items.get(lastSlot);
             if (stack.getCount() == 1) {
-                payment = player.inventory.removeStackFromSlot(lastSlot);
+                payment = player.getInventory().removeItemNoUpdate(lastSlot);
                 if (payment.isEmpty()) return false;
-            } else if (!stack.hasTagCompound()) {
+            } else if (stack.getComponentsPatch().isEmpty()) {
                 stack.shrink(1);
                 split = true;
             } else {
-                payment = player.inventory.decrStackSize(lastSlot, 1);
+                payment = player.getInventory().removeItem(lastSlot, 1);
                 if (payment.isEmpty()) return false;
             }
-            player.inventory.markDirty();
+            player.getInventory().setChanged();
         }
         BlockSnapshot snapshot = null;
         BlockSnapshot upperSnapshot = null;
@@ -91,29 +92,29 @@ final class Undo extends Task {
         boolean committed = false;
         try {
             if (!free && !split && !Drops.same(payment, material)
-                || !authorized(pos, chunk, current, EnumFacing.UP, material)) return false;
-            snapshot = Placement.snapshot(access.world, pos, current);
+                || !authorized(pos, chunk, current, Direction.UP, material)) return false;
+            snapshot = Placement.snapshot(access.world, pos);
             if (!route.write(access.world, pos, chunk, current, desired, batch)) return false;
             if (upper != null) {
-                IBlockState air = Blocks.AIR.getDefaultState();
-                if (!authorized(above, chunk, air, EnumFacing.UP, material)) return false;
-                upperSnapshot = Placement.snapshot(access.world, above, air);
+                BlockState air = Blocks.AIR.defaultBlockState();
+                if (!authorized(above, chunk, air, Direction.UP, material)) return false;
+                upperSnapshot = Placement.snapshot(access.world, above);
                 if (!route.write(access.world, above, chunk, air, upper, batch)
-                    || ForgeEventFactory.onPlayerMultiBlockPlace(player, Arrays.asList(snapshot, upperSnapshot),
-                    EnumFacing.UP, EnumHand.MAIN_HAND).isCanceled()
-                    || !authorized(above, chunk, upper, EnumFacing.UP, material)) return false;
-            } else if (ForgeEventFactory.onPlayerBlockPlace(player, snapshot, EnumFacing.UP, EnumHand.MAIN_HAND).isCanceled()) {
+                    || EventHooks.onMultiBlockPlace(player, Arrays.asList(snapshot, upperSnapshot),
+                    Direction.UP)
+                    || !authorized(above, chunk, upper, Direction.UP, material)) return false;
+            } else if (EventHooks.onBlockPlace(player, snapshot, Direction.UP)) {
                 return false;
             }
-            if (!authorized(pos, chunk, desired, EnumFacing.UP, material)
+            if (!authorized(pos, chunk, desired, Direction.UP, material)
                 || !free && cost > 0 && Experience.available(player) < cost) return false;
             if (!free && cost > 0) {
                 Experience.take(player, cost);
                 experienceChanged = true;
             }
             committed = true;
-            route.notify(access.world, pos, chunk, current, desired, batch);
-            if (upper != null) route.notify(access.world, above, chunk, Blocks.AIR.getDefaultState(), upper, batch);
+            route.notify(access.world, pos, chunk, current, desired);
+            if (upper != null) route.notify(access.world, above, chunk, Blocks.AIR.defaultBlockState(), upper);
             return true;
         } finally {
             if (!committed) {
@@ -131,23 +132,23 @@ final class Undo extends Task {
     }
 
     private int find(ItemStack material) {
-        InventoryPlayer inventory = player.inventory;
-        if (lastSlot >= 0 && Drops.same(inventory.getStackInSlot(lastSlot), material)) return lastSlot;
-        for (int i = 0; i < inventory.mainInventory.size(); i++) {
-            if (Drops.same(inventory.mainInventory.get(i), material)) return i;
+        Inventory inventory = player.getInventory();
+        if (lastSlot >= 0 && Drops.same(inventory.getItem(lastSlot), material)) return lastSlot;
+        for (int i = 0; i < inventory.items.size(); i++) {
+            if (Drops.same(inventory.items.get(i), material)) return i;
         }
         return -1;
     }
 
     private void refund(ItemStack item) {
-        ItemStack slot = player.inventory.getStackInSlot(lastSlot);
-        if (slot.isEmpty()) player.inventory.setInventorySlotContents(lastSlot, item);
+        ItemStack slot = player.getInventory().getItem(lastSlot);
+        if (slot.isEmpty()) player.getInventory().setItem(lastSlot, item);
         else if (Drops.same(slot, item) && slot.getCount() < slot.getMaxStackSize()) slot.grow(1);
         else {
-            player.inventory.addItemStackToInventory(item);
-            if (!item.isEmpty()) player.dropItem(item, false);
+            player.getInventory().add(item);
+            if (!item.isEmpty()) player.drop(item, false);
         }
-        player.inventory.markDirty();
+        player.getInventory().setChanged();
     }
 
     @Override
