@@ -47,6 +47,7 @@ final class Preview implements IWorldEventListener {
     private int blastRadius;
     private BlockPos origin;
     private EnumFacing face;
+    private EnumFacing horizontalFacing;
     private Shape shape;
     private IBlockState first;
     private ItemStack held = ItemStack.EMPTY;
@@ -101,9 +102,10 @@ final class Preview implements IWorldEventListener {
             return;
         }
         boolean sameTool = ItemStack.areItemStacksEqual(stack, held);
+        EnumFacing facing = Settings.client.shape.diagonal() ? player.getHorizontalFacing() : null;
         boolean sameTarget = visible && !invalidated && first == state && pos.equals(origin) && use == right
             && handler == action && Settings.client.shape == shape && sameTool && creative == player.isCreative()
-            && (face == hit.sideHit || !use && shape.usesMatching());
+            && horizontalFacing == facing && (face == hit.sideHit || !use && (shape.usesMatching() || shape.diagonal()));
         if (sameTarget) {
             if (pending != null) {
                 advance(player, rules.config);
@@ -124,6 +126,7 @@ final class Preview implements IWorldEventListener {
         origin = pos;
         playerOrigin.setPos(player);
         face = hit.sideHit;
+        horizontalFacing = facing;
         if (!sameTool) held = stack.isEmpty() ? ItemStack.EMPTY : stack.copy();
         invalidated = refreshRequested = false;
         refreshing = sameTarget;

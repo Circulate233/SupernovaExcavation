@@ -55,7 +55,7 @@ public final class Traversal {
         this.rules = rules;
         this.excluded = excluded;
         this.handler = handler;
-        this.forward = shape.diagonal() && face.getAxis().isVertical() ? EnumFacing.NORTH : face.getOpposite();
+        this.forward = shape.diagonal() ? player.getHorizontalFacing() : face.getOpposite();
         match = shape.usesMatching() && handler == null
             ? new MatchSnapshot(access, rules.merged, origin, first, mode, tiles) : null;
         boolean cube = shape == Shape.BLAST && !grass(access, origin, first);

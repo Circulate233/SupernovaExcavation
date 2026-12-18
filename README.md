@@ -37,7 +37,7 @@ Imagine two diamond veins separated by a few blocks of stone. With the default s
 | Mining tunnel | Steps down one block for each block forward. Stops at air. |
 | Escape tunnel | Steps up one block for each block forward. Stops at air. |
 
-Both straight tunnels count the starting layer toward their length. Both diagonal tunnels head north when you start on a top or bottom face.
+Both straight tunnels count the starting layer toward their length. Mining and escape tunnels follow the horizontal direction you're facing when the chain starts, regardless of which block face you click.
 
 For grass, tall grass, and ferns, Shapeless and Blast use the same plant search. Each step checks a 5×5 area at the same height and the two blocks directly above and below the center. Double-height plants count once.
 
