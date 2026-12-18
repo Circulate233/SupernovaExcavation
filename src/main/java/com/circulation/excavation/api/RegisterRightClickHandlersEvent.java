@@ -1,10 +1,10 @@
 package com.circulation.excavation.api;
 
-import net.minecraftforge.fml.common.eventhandler.Event;
+import net.minecraftforge.eventbus.api.Event;
 import org.jetbrains.annotations.NotNull;
 
-import java.util.Objects;
 import java.util.function.Consumer;
+import java.util.Objects;
 
 public final class RegisterRightClickHandlersEvent extends Event {
     private final Consumer<IRightClickHandler> registry;

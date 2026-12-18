@@ -2,8 +2,8 @@ package com.circulation.excavation.server;
 
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 
-import java.util.List;
 import java.util.function.LongSupplier;
+import java.util.List;
 
 final class TickBudget {
     private final LongSupplier nanoTime;

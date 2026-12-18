@@ -1,7 +1,7 @@
 package com.circulation.excavation.selection;
 
 import com.circulation.excavation.Settings;
-import net.minecraft.block.state.IBlockState;
+import net.minecraft.world.level.block.state.BlockState;
 
 public final class Rules {
     public final Settings.Server config;
@@ -11,18 +11,16 @@ public final class Rules {
 
     public Rules(Settings.Server config) {
         this.config = config;
-        merged = new Groups(config.mergedBlocks, config.mergedOres);
-        excluded = new Groups(config.blockBlacklist, config.oreBlacklist);
-        blastOffsets = DistanceQueue.orderedOffsets(config.blastRadius);
+        merged = new Groups(config.mergedBlocks, config.mergedTags);
+        excluded = new Groups(config.blockBlacklist, config.tagBlacklist);
     }
 
     int[] blastOffsets() {
-        int side = config.blastRadius + 1;
-        if (blastOffsets.length != side * side * side) blastOffsets = DistanceQueue.orderedOffsets(config.blastRadius);
+        if (blastOffsets == null) blastOffsets = DistanceQueue.orderedOffsets(config.blastRadius);
         return blastOffsets;
     }
 
-    public boolean blocked(IBlockState state, Groups local) {
+    public boolean blocked(BlockState state, Groups local) {
         return excluded.contains(state) || local.contains(state);
     }
 }

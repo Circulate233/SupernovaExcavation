@@ -2,15 +2,15 @@ package com.circulation.excavation.server;
 
 import com.circulation.excavation.SupernovaExcavation;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
-import net.minecraft.block.state.IBlockState;
-import net.minecraft.entity.player.EntityPlayerMP;
-import net.minecraft.item.ItemStack;
-import net.minecraft.util.EnumFacing;
-import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.RayTraceResult;
-import net.minecraft.util.math.Vec3d;
-import net.minecraft.world.GameType;
-import net.minecraft.world.World;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.Vec3;
 
 import java.util.Arrays;
 
@@ -18,7 +18,7 @@ final class History {
     private static final int PAGE_SHIFT = 6;
     private static final int PAGE_SIZE = 1 << PAGE_SHIFT;
     private static final int MASK = PAGE_SIZE - 1;
-    final World world;
+    final Level world;
     final GameType mode;
     int skipped;
     int minY = Integer.MAX_VALUE;
@@ -27,28 +27,28 @@ final class History {
     long confirmUntil = -1;
     private Page[] pages = new Page[1];
     private int size;
-    private Int2ObjectOpenHashMap<IBlockState> upperHalves;
+    private Int2ObjectOpenHashMap<BlockState> upperHalves;
     private ItemStack last = ItemStack.EMPTY;
-    private IBlockState lastPicked;
+    private BlockState lastPicked;
 
-    History(EntityPlayerMP player) {
-        world = player.world;
-        mode = player.interactionManager.getGameType();
+    History(ServerPlayer player) {
+        world = player.serverLevel();
+        mode = player.gameMode.getGameModeForPlayer();
     }
 
-    boolean valid(EntityPlayerMP player, long tick) {
-        return world == player.world && player.isEntityAlive() && mode == player.interactionManager.getGameType()
+    boolean valid(ServerPlayer player, long tick) {
+        return world == player.serverLevel() && player.isAlive() && mode == player.gameMode.getGameModeForPlayer()
             && tick < expires;
     }
 
-    ItemStack pick(EntityPlayerMP player, BlockPos pos, IBlockState state) {
-        if (player.isCreative() || state.getBlock().hasTileEntity(state)) return ItemStack.EMPTY;
+    ItemStack pick(ServerPlayer player, BlockPos pos, BlockState state) {
+        if (player.isCreative() || state.hasBlockEntity()) return ItemStack.EMPTY;
         if (state == lastPicked) return last;
         try {
-            RayTraceResult hit = new RayTraceResult(new Vec3d(pos).add(0.5, 0.5, 0.5), EnumFacing.UP, pos);
-            ItemStack stack = state.getBlock().getPickBlock(state, hit, world, pos, player);
+            BlockHitResult hit = new BlockHitResult(Vec3.atCenterOf(pos), Direction.UP, pos, false);
+            ItemStack stack = state.getCloneItemStack(hit, world, pos, player);
             if (stack == null || stack.isEmpty()) return ItemStack.EMPTY;
-            lastPicked = Drops.standardLoot(state) && !stack.hasTagCompound() ? state : null;
+            lastPicked = Drops.standardLoot(state) && !stack.hasTag() ? state : null;
             if (!last.isEmpty() && Drops.same(last, stack)) return last;
             if (lastPicked != null && stack.getCount() == 1) last = stack;
             else {
@@ -67,10 +67,14 @@ final class History {
     }
 
     BlockPos position(int index) {
-        return BlockPos.fromLong(pages[index >>> PAGE_SHIFT].positions[index & MASK]);
+        return BlockPos.of(packedPosition(index));
     }
 
-    IBlockState state(int index) {
+    long packedPosition(int index) {
+        return pages[index >>> PAGE_SHIFT].positions[index & MASK];
+    }
+
+    BlockState state(int index) {
         Page page = pages[index >>> PAGE_SHIFT];
         return page.states == null ? page.state : page.states[index & MASK];
     }
@@ -85,12 +89,12 @@ final class History {
         return values == null ? 0 : values[index & MASK];
     }
 
-    IBlockState upperHalf(int index) {
+    BlockState upperHalf(int index) {
         return upperHalves == null ? null : upperHalves.get(index);
     }
 
-    void record(BlockPos pos, IBlockState state, IBlockState upper, ItemStack material, int xp) {
-        if (state.getBlock().hasTileEntity(state) || (!mode.isCreative() && material.isEmpty())) {
+    void record(BlockPos pos, BlockState state, BlockState upper, ItemStack material, int xp) {
+        if (state.hasBlockEntity() || (!mode.isCreative() && material.isEmpty())) {
             skipped++;
             return;
         }
@@ -112,21 +116,21 @@ final class History {
 
     private static final class Page {
         final long[] positions = new long[PAGE_SIZE];
-        final IBlockState state;
+        final BlockState state;
         final ItemStack material;
-        IBlockState[] states;
+        BlockState[] states;
         ItemStack[] materials;
         int[] experience;
 
-        Page(IBlockState state, ItemStack material) {
+        Page(BlockState state, ItemStack material) {
             this.state = state;
             this.material = material;
         }
 
-        void add(int index, BlockPos pos, IBlockState block, ItemStack item, int xp) {
-            positions[index] = pos.toLong();
+        void add(int index, BlockPos pos, BlockState block, ItemStack item, int xp) {
+            positions[index] = pos.asLong();
             if (states == null && block != state) {
-                states = new IBlockState[PAGE_SIZE];
+                states = new BlockState[PAGE_SIZE];
                 Arrays.fill(states, 0, index, state);
             }
             if (materials == null && item != material) {

@@ -1,102 +1,83 @@
 package com.circulation.excavation.interaction;
 
-import org.jetbrains.annotations.NotNull;
-
 import com.circulation.excavation.api.IRightClickHandler;
 import com.circulation.excavation.api.RegisterRightClickHandlersEvent;
-import net.minecraft.block.Block;
-import net.minecraft.block.BlockCocoa;
-import net.minecraft.block.BlockCrops;
-import net.minecraft.block.BlockDirt;
-import net.minecraft.block.BlockNetherWart;
-import net.minecraft.block.state.IBlockState;
-import net.minecraft.entity.player.EntityPlayer;
-import net.minecraft.entity.player.EntityPlayerMP;
-import net.minecraft.init.Blocks;
-import net.minecraft.init.Items;
-import net.minecraft.item.Item;
-import net.minecraft.item.ItemAxe;
-import net.minecraft.item.ItemHoe;
-import net.minecraft.item.ItemSpade;
-import net.minecraft.item.ItemStack;
-import net.minecraft.util.EnumActionResult;
-import net.minecraft.util.EnumFacing;
-import net.minecraft.util.EnumHand;
-import net.minecraft.util.NonNullList;
-import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.RayTraceResult;
-import net.minecraft.util.math.Vec3d;
-import net.minecraft.world.World;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.item.context.UseOnContext;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.CocoaBlock;
+import net.minecraft.world.level.block.CropBlock;
+import net.minecraft.world.level.block.NetherWartBlock;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.common.MinecraftForge;
-import net.minecraftforge.event.ForgeEventFactory;
-import net.minecraftforge.fml.common.Loader;
-import org.jetbrains.annotations.Nullable;
+import net.minecraftforge.common.ToolAction;
+import net.minecraftforge.common.ToolActions;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
 public enum Interactions implements IRightClickHandler {
-    TILL, PATH, STRIP, HARVEST;
+    TILL(ToolActions.HOE_TILL), PATH(ToolActions.SHOVEL_FLATTEN), STRIP(ToolActions.AXE_STRIP), HARVEST(null);
 
     private static final List<IRightClickHandler> HANDLERS = new ArrayList<>();
-    private static boolean future;
     private final String key = "nove_excavation.action." + name().toLowerCase(Locale.ROOT);
+    private final ToolAction action;
+
+    Interactions(ToolAction action) {
+        this.action = action;
+    }
 
     public static void register() {
         HANDLERS.clear();
-        future = Loader.isModLoaded("farmers_future_delight");
         MinecraftForge.EVENT_BUS.post(new RegisterRightClickHandlersEvent(HANDLERS::add));
         HANDLERS.add(BucketFill.INSTANCE);
-        HANDLERS.add(TILL);
-        HANDLERS.add(PATH);
-        if (future) HANDLERS.add(STRIP);
-        HANDLERS.add(HARVEST);
+        HANDLERS.addAll(List.of(values()));
     }
 
-    @Nullable
-    public static IRightClickHandler select(EntityPlayer player, BlockPos pos, IBlockState state, EnumFacing face) {
-        for (IRightClickHandler handler : HANDLERS) {
-            if (handler.canStart(player, pos, state, face)) return handler;
-        }
+    public static IRightClickHandler select(Player player, BlockPos pos, BlockState state, Direction face) {
+        for (var handler : HANDLERS) if (handler.canStart(player, pos, state, face)) return handler;
         return null;
     }
 
-    public static boolean mature(IBlockState state) {
-        Block block = state.getBlock();
-        return block instanceof BlockCrops crops && crops.isMaxAge(state)
-            || block instanceof BlockNetherWart && state.getValue(BlockNetherWart.AGE) == 3
-            || block instanceof BlockCocoa && state.getValue(BlockCocoa.AGE) == 2;
+    public static boolean mature(BlockState state) {
+        return state.getBlock() instanceof CropBlock crop && crop.isMaxAge(state)
+            || state.getBlock() instanceof CocoaBlock && state.getValue(CocoaBlock.AGE) == 2
+            || state.getBlock() instanceof NetherWartBlock && state.getValue(NetherWartBlock.AGE) == 3;
     }
 
-    private static boolean harvest(EntityPlayerMP player, BlockPos pos, IBlockState state) {
+    public static BlockHitResult hit(BlockPos pos, Direction face) {
+        return new BlockHitResult(Vec3.atCenterOf(pos).relative(face, 0.5), face, pos, false);
+    }
+
+    private static boolean harvest(ServerPlayer player, BlockPos pos, BlockState state) {
         if (!mature(state)) return false;
-        World world = player.world;
-        Block block = state.getBlock();
-        IBlockState young;
-        if (block instanceof BlockCocoa) young = state.withProperty(BlockCocoa.AGE, 0);
-        else if (block instanceof BlockNetherWart) young = state.withProperty(BlockNetherWart.AGE, 0);
-        else young = ((BlockCrops) block).withAge(0);
-        NonNullList<ItemStack> drops = NonNullList.create();
-        ItemStack seed = block.getPickBlock(state, new RayTraceResult(new Vec3d(pos).add(0.5, 0.5, 0.5),
-            EnumFacing.UP, pos), world, pos, player);
-        if (block instanceof BlockCocoa) seed = new ItemStack(Items.DYE, 1, 3);
-        block.getDrops(drops, world, pos, state, 0);
-        float chance = ForgeEventFactory.fireBlockHarvesting(drops, world, pos, state, 0, 1F, false, player);
-        if (!world.getBlockState(pos).equals(state) || !world.setBlockState(pos, young, 3)) return false;
+        var level = player.serverLevel();
+        BlockState young = state.getBlock() instanceof CropBlock crop ? crop.getStateForAge(0)
+            : state.getBlock() instanceof CocoaBlock ? state.setValue(CocoaBlock.AGE, 0)
+            : state.setValue(NetherWartBlock.AGE, 0);
+        ItemStack seed = state.getCloneItemStack(hit(pos, Direction.UP), level, pos, player);
+        var drops = Block.getDrops(state, level, pos, null, player, ItemStack.EMPTY);
+        if (level.getBlockState(pos) != state || !level.setBlock(pos, young, Block.UPDATE_ALL)) return false;
         boolean replant = true;
-        for (ItemStack drop : drops) {
-            if (replant && ItemStack.areItemsEqual(drop, seed)) {
+        for (var drop : drops) {
+            if (replant && drop.is(seed.getItem())) {
                 drop.shrink(1);
                 replant = false;
             }
-            if (!drop.isEmpty() && world.rand.nextFloat() <= chance) Block.spawnAsEntity(world, pos, drop);
+            if (!drop.isEmpty()) Block.popResource(level, pos, drop);
         }
         return true;
     }
 
     @Override
-    @NotNull
     public String translationKey() {
         return key;
     }
@@ -107,44 +88,38 @@ public enum Interactions implements IRightClickHandler {
     }
 
     @Override
-    public boolean canStart(@NotNull EntityPlayer player, @NotNull BlockPos pos, @NotNull IBlockState state, @NotNull EnumFacing face) {
+    public boolean canStart(Player player, BlockPos pos, BlockState state, Direction face) {
         if (this == HARVEST) return mature(state);
-        Item tool = player.getHeldItemMainhand().getItem();
-        if (this == STRIP) return tool instanceof ItemAxe && future && FarmersFuture.supports(this, state);
-        if (this == TILL && !(tool instanceof ItemHoe) || this == PATH && !(tool instanceof ItemSpade)) return false;
-        if (face == EnumFacing.DOWN || !player.world.isBlockLoaded(pos.up(), false) || !player.world.isAirBlock(pos.up()))
-            return false;
-        Block block = state.getBlock();
-        if (block == Blocks.GRASS) return true;
-        if (this == TILL && (block == Blocks.GRASS_PATH ||
-            block == Blocks.DIRT && state.getValue(BlockDirt.VARIANT) != BlockDirt.DirtType.PODZOL)) return true;
-        return future && FarmersFuture.supports(this, state);
+        if (!player.getMainHandItem().canPerformAction(action)) return false;
+        if (this != STRIP && (face == Direction.DOWN || !player.level().isEmptyBlock(pos.above()))) return false;
+        UseOnContext context = new UseOnContext(player, InteractionHand.MAIN_HAND, hit(pos, face));
+        return state.getToolModifiedState(context, action, true) != null;
     }
 
     @Override
-    public boolean matches(@NotNull EntityPlayer player, @NotNull IBlockState origin, @NotNull BlockPos pos, @NotNull IBlockState state, @NotNull EnumFacing face) {
+    public boolean matches(Player player, BlockState origin, BlockPos pos, BlockState state, Direction face) {
         if (this != HARVEST) return canStart(player, pos, state, face);
-        if (origin.getBlock() instanceof BlockCrops) return state.getBlock() instanceof BlockCrops;
-        return state.getBlock() == origin.getBlock();
+        return origin.getBlock() instanceof CropBlock ? state.getBlock() instanceof CropBlock : state.is(origin.getBlock());
     }
 
     @Override
-    public boolean preview(@NotNull EntityPlayer player, @NotNull BlockPos pos, @NotNull IBlockState state, @NotNull EnumFacing face) {
+    public boolean preview(Player player, BlockPos pos, BlockState state, Direction face) {
         return this != HARVEST || mature(state);
     }
 
     @Override
-    public boolean perform(@NotNull EntityPlayerMP player, @NotNull BlockPos pos, @NotNull IBlockState state, @NotNull EnumFacing face) {
-        if (this == STRIP) return false;
+    public boolean perform(ServerPlayer player, BlockPos pos, BlockState state, Direction face) {
         if (this == HARVEST) return harvest(player, pos, state);
-        ItemStack tool = player.getHeldItemMainhand();
-        int damage = tool.getItemDamage();
-        int count = tool.getCount();
-        EnumActionResult result = tool.onItemUse(player, player.world, pos, EnumHand.MAIN_HAND, face, 0.5F, 0.5F, 0.5F);
-        if (player.isCreative()) {
-            tool.setItemDamage(damage);
-            tool.setCount(count);
+        ItemStack stack = player.getMainHandItem();
+        int count = stack.getCount(), damage = stack.getDamageValue();
+        try {
+            return stack.useOn(new UseOnContext(player, InteractionHand.MAIN_HAND, hit(pos, face))).consumesAction()
+                && player.level().getBlockState(pos) != state;
+        } finally {
+            if (player.isCreative()) {
+                stack.setCount(count);
+                stack.setDamageValue(damage);
+            }
         }
-        return result == EnumActionResult.SUCCESS && !player.world.getBlockState(pos).equals(state);
     }
 }

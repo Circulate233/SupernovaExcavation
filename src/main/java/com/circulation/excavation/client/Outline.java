@@ -1,11 +1,18 @@
 package com.circulation.excavation.client;
 
 import com.circulation.excavation.world.Sections;
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.vertex.BufferBuilder;
+import com.mojang.blaze3d.vertex.BufferUploader;
+import com.mojang.blaze3d.vertex.DefaultVertexFormat;
+import com.mojang.blaze3d.vertex.Tesselator;
+import com.mojang.blaze3d.vertex.VertexFormat;
+import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
-import net.minecraft.client.renderer.GlStateManager;
-import net.minecraft.entity.Entity;
-import net.minecraft.util.math.BlockPos;
-import org.lwjgl.opengl.GL11;
+import net.minecraft.client.renderer.GameRenderer;
+import net.minecraft.core.BlockPos;
+import net.minecraftforge.client.event.RenderLevelStageEvent;
+import org.joml.Matrix4f;
 
 import java.util.ArrayDeque;
 import java.util.Arrays;
@@ -50,7 +57,7 @@ final class Outline {
         long deadline = System.nanoTime() + 1500000L;
         if (building == null) prepare();
         while (!rebuild.isEmpty()) {
-            if (!rebuild.getFirst().build(building)) return;
+            rebuild.getFirst().build(building);
             rebuild.removeFirst();
             if (!rebuild.isEmpty() && System.nanoTime() - deadline >= 0) return;
         }
@@ -58,7 +65,6 @@ final class Outline {
         while (it.hasNext()) {
             Mesh mesh = it.next();
             if (!mesh.live) {
-                mesh.dispose();
                 it.remove();
             } else mesh.commit();
         }
@@ -66,47 +72,47 @@ final class Outline {
     }
 
     void clear() {
-        for (Mesh mesh : meshes.values()) mesh.dispose();
         meshes.clear();
         rebuild.clear();
         building = queued = null;
     }
 
-    void draw(Entity camera, float partial) {
+    void draw(RenderLevelStageEvent event) {
         if (busy()) update();
         if (meshes.isEmpty()) return;
-        double x = camera.lastTickPosX + (camera.posX - camera.lastTickPosX) * partial;
-        double y = camera.lastTickPosY + (camera.posY - camera.lastTickPosY) * partial;
-        double z = camera.lastTickPosZ + (camera.posZ - camera.lastTickPosZ) * partial;
-        GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_LINE_BIT | GL11.GL_CURRENT_BIT | GL11.GL_DEPTH_BUFFER_BIT);
+        var camera = event.getCamera().getPosition();
+        Matrix4f pose = event.getPoseStack().last().pose();
+        RenderSystem.setShader(GameRenderer::getPositionColorShader);
+        RenderSystem.disableDepthTest();
+        RenderSystem.depthMask(false);
+        RenderSystem.lineWidth(1.6F);
         try {
-            GL11.glDisable(GL11.GL_TEXTURE_2D);
-            GL11.glDisable(GL11.GL_LIGHTING);
-            GL11.glDisable(GL11.GL_FOG);
-            GL11.glDisable(GL11.GL_DEPTH_TEST);
-            GL11.glDepthMask(false);
-            GL11.glLineWidth(1.6F);
-            GL11.glColor4f(1, 1, 1, 1);
+            BufferBuilder buffer = Tesselator.getInstance().getBuilder();
+            buffer.begin(VertexFormat.Mode.DEBUG_LINES, DefaultVertexFormat.POSITION_COLOR);
             for (Mesh mesh : meshes.values()) {
-                if (mesh.list == 0) continue;
-                GlStateManager.pushMatrix();
-                GlStateManager.translate(mesh.x - x, mesh.y - y, mesh.z - z);
-                GlStateManager.callList(mesh.list);
-                GlStateManager.popMatrix();
+                float x = (float) (mesh.x - camera.x);
+                float y = (float) (mesh.y - camera.y);
+                float z = (float) (mesh.z - camera.z);
+                for (int i = 0; i < mesh.vertices.size(); i++) {
+                    int v = mesh.vertices.getInt(i);
+                    buffer.vertex(pose, x + (v & 31), y + (v >> 5 & 31), z + (v >> 10)).color(255, 255, 255, 255).endVertex();
+                }
             }
+            BufferUploader.drawWithShader(buffer.end());
         } finally {
-            GL11.glPopAttrib();
+            RenderSystem.lineWidth(1);
+            RenderSystem.depthMask(true);
+            RenderSystem.enableDepthTest();
         }
     }
-
     private static final class Mesh {
         final int x, y, z;
         long[] cells;
         boolean live, dirty;
-        int list, staged;
+        IntArrayList vertices = new IntArrayList(), staged = new IntArrayList();
 
         Mesh(long key) {
-            BlockPos section = BlockPos.fromLong(key);
+            BlockPos section = BlockPos.of(key);
             x = section.getX() << 4;
             y = section.getY() << 4;
             z = section.getZ() << 4;
@@ -123,52 +129,48 @@ final class Outline {
         }
 
         void commit() {
-            if (staged == 0) return;
-            if (list != 0) GlStateManager.glDeleteLists(list, 1);
-            list = staged;
-            staged = 0;
+            if (!dirty) return;
+            IntArrayList previous = vertices;
+            vertices = staged;
+            staged = previous;
             dirty = false;
         }
 
-        void dispose() {
-            if (list != 0) GlStateManager.glDeleteLists(list, 1);
-            if (staged != 0) GlStateManager.glDeleteLists(staged, 1);
-        }
-
-        boolean build(Sections all) {
-            staged = GL11.glGenLists(1);
-            if (staged == 0) return false;
-            GlStateManager.glNewList(staged, GL11.GL_COMPILE);
-            GlStateManager.glBegin(GL11.GL_LINES);
+        void build(Sections all) {
+            staged.clear();
             for (int word = 0; word < 64; word++) {
                 for (long set = cells[word]; set != 0; set &= set - 1) {
                     int i = word * 64 + Long.numberOfTrailingZeros(set);
                     int a = i & 15, b = i >> 8, c = i >> 4 & 15;
+                    boolean west = contains(all, a - 1, b, c), east = contains(all, a + 1, b, c);
+                    boolean down = contains(all, a, b - 1, c), up = contains(all, a, b + 1, c);
+                    boolean north = contains(all, a, b, c - 1), south = contains(all, a, b, c + 1);
                     for (int u = -1; u <= 1; u += 2) {
+                        boolean sideX = u < 0 ? west : east;
+                        boolean sideY = u < 0 ? down : up;
                         for (int v = -1; v <= 1; v += 2) {
-                            edge(all, a, b, c, 0, u, v);
-                            edge(all, a, b, c, u, 0, v);
-                            edge(all, a, b, c, u, v, 0);
+                            boolean sideZ = v < 0 ? north : south;
+                            if (sideY == sideZ) edge(all, a, b, c, 0, u, v, sideY);
+                            if (sideX == sideZ) edge(all, a, b, c, u, 0, v, sideX);
+                            if (sideX == (v < 0 ? down : up)) edge(all, a, b, c, u, v, 0, sideX);
                         }
                     }
                 }
             }
-            GlStateManager.glEnd();
-            GlStateManager.glEndList();
-            return true;
         }
 
-        private void edge(Sections all, int a, int b, int c, int dx, int dy, int dz) {
-            boolean side1 = dx == 0 ? all.contains(x + a, y + b + dy, z + c)
-                : all.contains(x + a + dx, y + b, z + c);
-            boolean side2 = dz == 0 ? all.contains(x + a, y + b + dy, z + c)
-                : all.contains(x + a, y + b, z + c + dz);
-            if (side1 != side2) return;
-            boolean diagonal = all.contains(x + a + dx, y + b + dy, z + c + dz);
-            if (diagonal && (side1 || (dx != 0 ? dx : dy) < 0)) return;
+        private boolean contains(Sections all, int a, int b, int c) {
+            if (((a | b | c) & ~15) != 0) return all.contains(x + a, y + b, z + c);
+            int index = b << 8 | c << 4 | a;
+            return (cells[index >>> 6] & 1L << index) != 0;
+        }
+
+        private void edge(Sections all, int a, int b, int c, int dx, int dy, int dz, boolean adjacent) {
+            if ((adjacent || (dx != 0 ? dx : dy) < 0) && contains(all, a + dx, b + dy, c + dz)) return;
             int sx = a + Math.max(0, dx), sy = b + Math.max(0, dy), sz = c + Math.max(0, dz);
-            GlStateManager.glVertex3f(sx, sy, sz);
-            GlStateManager.glVertex3f(sx + (dx == 0 ? 1 : 0), sy + (dy == 0 ? 1 : 0), sz + (dz == 0 ? 1 : 0));
+            int start = sx | sy << 5 | sz << 10;
+            staged.add(start);
+            staged.add(start + (dx == 0 ? 1 : dy == 0 ? 32 : 1024));
         }
     }
 }

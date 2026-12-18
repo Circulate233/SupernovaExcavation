@@ -4,22 +4,22 @@ import com.circulation.excavation.entity.BulkDrop;
 import it.unimi.dsi.fastutil.Hash;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import it.unimi.dsi.fastutil.objects.ObjectOpenCustomHashSet;
-import net.minecraft.block.Block;
-import net.minecraft.block.BlockOre;
-import net.minecraft.block.BlockRedstoneOre;
-import net.minecraft.block.state.IBlockState;
-import net.minecraft.entity.item.EntityItem;
-import net.minecraft.entity.item.EntityXPOrb;
-import net.minecraft.entity.player.EntityPlayerMP;
-import net.minecraft.item.ItemStack;
-import net.minecraft.nbt.NBTTagCompound;
-import net.minecraft.tileentity.TileEntity;
-import net.minecraft.util.NonNullList;
-import net.minecraft.util.math.BlockPos;
-import net.minecraft.world.World;
-import net.minecraftforge.event.entity.EntityJoinWorldEvent;
-import net.minecraftforge.fml.common.eventhandler.EventPriority;
-import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
+import net.minecraft.core.BlockPos;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.stats.Stats;
+import net.minecraft.world.entity.ExperienceOrb;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.GameRules;
+import net.minecraft.world.level.Level;
+import net.minecraftforge.event.entity.EntityJoinLevelEvent;
+import net.minecraftforge.event.ForgeEventFactory;
+import net.minecraftforge.eventbus.api.EventPriority;
+import net.minecraftforge.eventbus.api.SubscribeEvent;
 
 public final class Drops {
     private static final ThreadLocal<Drops> ACTIVE = new ThreadLocal<>();
@@ -27,8 +27,8 @@ public final class Drops {
         @Override
         public int hashCode(ItemStack item) {
             if (item == null) return 0;
-            int key = 31 * System.identityHashCode(item.getItem()) + item.getItemDamage();
-            NBTTagCompound tag = item.getTagCompound();
+            int key = 31 * System.identityHashCode(item.getItem()) + item.getDamageValue();
+            CompoundTag tag = item.getTag();
             return tag == null ? key : key * 31 + tag.hashCode();
         }
 
@@ -37,10 +37,9 @@ public final class Drops {
             return left == right || left != null && right != null && same(left, right);
         }
     };
-    private final EntityPlayerMP player;
-    private final World world;
+    private final ServerPlayer player;
+    private final Level world;
     private final boolean entities;
-    private final NonNullList<ItemStack> captured = NonNullList.create();
     private final ObjectArrayList<ItemStack> remainder = new ObjectArrayList<>();
     private ObjectOpenCustomHashSet<ItemStack> index;
     private ItemStack pending = ItemStack.EMPTY;
@@ -49,49 +48,47 @@ public final class Drops {
     private int xp;
     private double x, y, z;
 
-    Drops(EntityPlayerMP player, boolean entities) {
+    Drops(ServerPlayer player, boolean entities) {
         this.player = player;
-        this.world = player.world;
+        this.world = player.serverLevel();
         this.entities = entities;
         rememberFeet();
     }
 
-    public static void giveContainer(EntityPlayerMP player, ItemStack stack) {
+    public static void giveContainer(ServerPlayer player, ItemStack stack) {
         Drops active = ACTIVE.get();
         if (active != null && active.player == player) active.collect(stack, false);
-        else if (!player.inventory.addItemStackToInventory(stack)) player.dropItem(stack, false);
+        else if (!player.getInventory().add(stack)) player.drop(stack, false);
     }
 
     @SubscribeEvent(priority = EventPriority.LOWEST)
-    public static void capture(EntityJoinWorldEvent event) {
-        if (event.getWorld().isRemote) return;
+    public static void capture(EntityJoinLevelEvent event) {
+        if (event.getLevel().isClientSide) return;
         Drops active = ACTIVE.get();
-        if (active == null || active.world != event.getWorld()) return;
-        if (event.getEntity() instanceof EntityItem drop) {
+        if (active == null || active.world != event.getLevel()) return;
+        if (event.getEntity() instanceof ItemEntity drop) {
             if (drop instanceof BulkDrop) return;
             event.setCanceled(true);
             active.collect(drop.getItem(), true);
-        } else if (event.getEntity() instanceof EntityXPOrb orb) {
+        } else if (event.getEntity() instanceof ExperienceOrb orb) {
             event.setCanceled(true);
-            active.xp += orb.getXpValue();
+            active.xp += orb.getValue();
         }
     }
 
-    static boolean standardLoot(IBlockState state) {
-        Class<?> type = state.getBlock().getClass();
-        return type == BlockOre.class || type == BlockRedstoneOre.class || Placement.isStatic(state);
+    static boolean standardLoot(BlockState state) {
+        return Placement.isStatic(state);
     }
 
     static boolean same(ItemStack a, ItemStack b) {
-        return a.getItem() == b.getItem() && a.getItemDamage() == b.getItemDamage()
-            && ItemStack.areItemStackTagsEqual(a, b);
+        return ItemStack.isSameItemSameTags(a, b);
     }
 
     void rememberFeet() {
-        if (player.world == world) {
-            x = player.posX;
-            y = player.posY;
-            z = player.posZ;
+        if (player.serverLevel() == world) {
+            x = player.getX();
+            y = player.getY();
+            z = player.getZ();
         }
     }
 
@@ -107,29 +104,25 @@ public final class Drops {
         return xp;
     }
 
-    void harvest(BlockPos pos, IBlockState state, TileEntity tile, ItemStack tool) {
-        Block block = state.getBlock();
-        if (tile != null || Block.captureDrops.get() || !standardLoot(state)) {
-            block.harvestBlock(world, player, pos, state, tile, tool);
+    void harvest(BlockPos pos, BlockState state, BlockEntity tile, ItemStack tool) {
+        if (tile != null || !standardLoot(state)) {
+            state.getBlock().playerDestroy(world, player, pos, state, tile, tool);
             return;
         }
-        NonNullList<ItemStack> outer = Block.capturedDrops.get();
-        Block.capturedDrops.set(captured);
-        Block.captureDrops.set(true);
-        try {
-            block.harvestBlock(world, player, pos, state, null, tool);
-        } finally {
-            Block.captureDrops.set(false);
-            Block.capturedDrops.set(outer);
-            try {
-                for (int i = 0; i < captured.size(); i++) collect(captured.get(i), false);
-            } finally {
-                captured.clear();
-            }
-        }
+        player.awardStat(Stats.BLOCK_MINED.get(state.getBlock()));
+        player.causeFoodExhaustion(0.005F);
+        var level = player.serverLevel();
+        if (level.getGameRules().getBoolean(GameRules.RULE_DOBLOCKDROPS))
+            for (ItemStack stack : Block.getDrops(state, level, pos, null, player, tool))
+                collect(stack, false);
+        state.spawnAfterBreak(level, pos, tool, false);
     }
 
     private void retain(ItemStack stack, boolean borrowed) {
+        if (stack.isDamaged()) {
+            remainder.add(borrowed ? stack.copy() : stack);
+            return;
+        }
         if (remainder.size() < 8) {
             for (int i = remainder.size() - 1; i >= 0; i--) {
                 ItemStack existing = remainder.get(i);
@@ -168,10 +161,10 @@ public final class Drops {
             return;
         }
         if (pending.isEmpty()) {
-            int slot = player.inventory.storeItemStack(stack);
-            int max = Math.min(stack.getMaxStackSize(), player.inventory.getInventoryStackLimit());
-            capacity = slot >= 0 ? max - player.inventory.getStackInSlot(slot).getCount()
-                : player.inventory.getFirstEmptyStack() >= 0 ? max : 0;
+            int slot = player.getInventory().getSlotWithRemainingSpace(stack);
+            int max = Math.min(stack.getMaxStackSize(), player.getInventory().getMaxStackSize());
+            capacity = slot >= 0 ? max - player.getInventory().getItem(slot).getCount()
+                : player.getInventory().getFreeSlot() >= 0 ? max : 0;
             pending = borrowed ? stack.copy() : stack;
         } else pending.grow(stack.getCount());
         if (pending.getCount() >= capacity) flushStack();
@@ -186,10 +179,10 @@ public final class Drops {
     }
 
     private void insert(ItemStack stack) {
-        if (!player.isEntityAlive() || world != player.world) return;
-        int max = Math.max(1, Math.min(stack.getMaxStackSize(), player.inventory.getInventoryStackLimit()));
+        if (!player.isAlive() || world != player.serverLevel()) return;
+        int max = Math.max(1, Math.min(stack.getMaxStackSize(), player.getInventory().getMaxStackSize()));
         while (stack.getCount() > max) {
-            ItemStack part = stack.splitStack(max);
+            ItemStack part = stack.split(max);
             insertStack(part);
             if (!part.isEmpty()) {
                 stack.grow(part.getCount());
@@ -200,25 +193,41 @@ public final class Drops {
     }
 
     private void insertStack(ItemStack stack) {
-        if (!player.getHeldItemMainhand().isEmpty()) {
-            player.inventory.addItemStackToInventory(stack);
+        var entity = new ItemEntity(world, player.getX(), player.getY(), player.getZ(), stack);
+        entity.setNoPickUpDelay();
+        int before = stack.getCount();
+        ItemStack picked = stack.copy();
+        int result = ForgeEventFactory.onItemPickup(entity, player);
+        if (result == 0 && !stack.isEmpty()) insertInventory(stack);
+        int moved = before - stack.getCount();
+        if (moved > 0) {
+            picked.setCount(moved);
+            ForgeEventFactory.firePlayerItemPickupEvent(player, entity, picked);
+            player.awardStat(Stats.ITEM_PICKED_UP.get(picked.getItem()), moved);
+            player.onItemPickup(entity);
+        }
+    }
+
+    private void insertInventory(ItemStack stack) {
+        if (!player.getMainHandItem().isEmpty()) {
+            player.getInventory().add(stack);
             return;
         }
         while (!stack.isEmpty()) {
-            int slot = player.inventory.storeItemStack(stack);
+            int slot = player.getInventory().getSlotWithRemainingSpace(stack);
             if (slot < 0) {
-                for (int i = 0; i < player.inventory.mainInventory.size(); i++) {
-                    if (i != player.inventory.currentItem && player.inventory.mainInventory.get(i).isEmpty()) {
+                for (int i = 0; i < player.getInventory().items.size(); i++) {
+                    if (i != player.getInventory().selected && player.getInventory().items.get(i).isEmpty()) {
                         slot = i;
                         break;
                     }
                 }
             }
             if (slot < 0) {
-                player.inventory.addItemStackToInventory(stack);
+                player.getInventory().add(stack);
                 return;
             }
-            if (!player.inventory.add(slot, stack)) return;
+            if (!player.getInventory().add(slot, stack)) return;
         }
     }
 
@@ -252,7 +261,14 @@ public final class Drops {
             pending = ItemStack.EMPTY;
         }
         for (int i = 0; i < remainder.size(); i++) {
-            world.spawnEntity(new BulkDrop(world, x, y, z, remainder.get(i)));
+            ItemStack stack = remainder.get(i);
+            if (stack.getCount() > Math.min(64, stack.getMaxStackSize())) {
+                world.addFreshEntity(new BulkDrop(world, x, y, z, stack));
+            } else {
+                ItemEntity drop = new ItemEntity(world, x, y, z, stack, 0, 0, 0);
+                drop.setDefaultPickUpDelay();
+                world.addFreshEntity(drop);
+            }
         }
         remainder.clear();
         if (index != null) index.clear();

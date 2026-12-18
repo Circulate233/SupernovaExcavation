@@ -43,13 +43,13 @@ SupernovaExcavation 是一个连锁采集模组。你可以沿着矿脉挖掘，
 
 ### 哪些方块会一起挖？
 
-不定型和爆破以第一格为匹配基准。以羊毛为例，部分匹配只选中同色羊毛，粗略匹配可以选中所有颜色。
+不定型和爆破以第一格为匹配基准。例如，同种原木的朝向不同，部分匹配会将它们一起选中，严格匹配则会区分朝向。
 
 | 匹配方式 | 需要相同的内容 |
 | --- | --- |
 | 粗略匹配 | 方块注册名 |
-| 部分匹配（默认） | 方块注册名和元数据 |
-| 严格匹配 | 方块、实际状态和扩展属性 |
+| 部分匹配（默认） | 方块注册名及其变种，忽略朝向、连接、含水和发光等状态 |
+| 严格匹配 | 方块和全部方块状态属性 |
 
 **方块实体检查**默认开启，额外比较方块实体类型和 NBT 数据，忽略坐标。与第一格属于同一合并组的方块会跳过这两项检查。其余五种固定形状按几何范围挖掘，也会跳过这两项检查。
 
@@ -68,7 +68,7 @@ SupernovaExcavation 是一个连锁采集模组。你可以沿着矿脉挖掘，
 
 默认也可以直接右键收获并补种单株成熟作物，无需按住连锁键。单株收获忽略连锁黑名单。
 
-安装可选模组 **Farmer's Future Delight** 后，还可以用斧头为不同树种的原木连锁去皮、在更多泥土上铺路，以及翻耕缠根泥土。
+斧头可跨树种去皮，锹可在多种泥土上铺路，锄头可翻耕缠根泥土。这些操作使用 Forge 工具接口，无需安装额外模组。
 
 ## 掉落与撤回
 
@@ -82,58 +82,44 @@ SupernovaExcavation 是一个连锁采集模组。你可以沿着矿脉挖掘，
 
 ## 配置
 
-配置文件为 `config/nove_excavation.cfg`。`server` 决定世界规则，联机时以服务端为准。`client` 只影响本地玩家。
+客户端配置位于 `config/nove_excavation-client.toml`，世界配置位于存档目录下的 `serverconfig/nove_excavation-server.toml`。可在模组列表中打开设置。进入单人世界后可编辑该世界的规则，联机时以服务端为准。
 
 ### 服务端
 
 | 配置项 | 默认值 | 说明 |
 | --- | --- | --- |
-| `MaxBlocksPerChain` | `256` | 每次连锁的数量上限，范围 0–65536。设为 0 关闭左右键连锁。 |
-| `SearchRadius` | `1` | 不定型每一步的搜索半径，范围 1–4，对应 3×3×3 至 9×9×9。 |
-| `BlastRadius` | `10` | 爆破半径，范围 0–64。设为 0 关闭爆破。 |
-| `SmallTunnelLength` / `LargeTunnelLength` | 各 `9` | 两种直通道的长度，范围 0–256。设为 0 关闭对应形状。 |
-| `TickBudgetMillis` | `10` | 全服每个游戏刻用于连锁和撤回的时间预算，单位为毫秒，所有玩家和维度共享。 |
-| `ExhaustionPerBlockThousandths` | `5` | 挖掘时的饱食度消耗，范围 0–40000。填 5 与原版相同，填 10 消耗翻倍，填 0 不消耗且空腹也能连锁。 |
-| `PreserveLastDurability` | `true` | 保留工具最后 1 点耐久。 |
-| `SpawnDropsAtPlayer` | `false` | 开启后将同类掉落物集中生成在脚下。 |
-| `SingleCropHarvest` | `true` | 允许直接右键收获并补种单株作物。 |
+| `maxBlocksPerChain` | `256` | 每次连锁的数量上限，范围 0–65536。设为 0 关闭左右键连锁。 |
+| `searchRadius` | `1` | 不定型每一步的搜索半径，范围 1–4，对应 3×3×3 至 9×9×9。 |
+| `blastRadius` | `10` | 爆破半径，范围 0–64。设为 0 关闭爆破。 |
+| `smallTunnelLength` / `largeTunnelLength` | 各 `9` | 两种直通道的长度，范围 0–256。设为 0 关闭对应形状。 |
+| `tickBudgetMillis` | `10` | 全服每个游戏刻用于连锁和撤回的时间预算，单位为毫秒，所有玩家和维度共享。 |
+| `exhaustionPerBlockThousandths` | `5` | 挖掘时的饱食度消耗，范围 0–40000。填 5 与原版相同，填 10 消耗翻倍，填 0 不消耗且空腹也能连锁。 |
+| `preserveLastDurability` | `true` | 保留工具最后 1 点耐久。 |
+| `spawnDropsAtPlayer` | `false` | 开启后将同类掉落物集中生成在脚下。 |
+| `singleCropHarvest` | `true` | 允许直接右键收获并补种单株作物。 |
 
 ### 客户端
 
 | 配置项 | 默认值 | 说明 |
 | --- | --- | --- |
-| `PreviewLimit` | `256` | 预览上限，范围 0–65536。设为 0 隐藏轮廓和数量。 |
-| `HintOffsetX` / `HintOffsetY` / `HintOffsetZ` | 各 `0` | 调整左上角提示的位置。正值分别向右、向下、向前移动。 |
-| `ExcavationShape` | `SHAPELESS` | 上次选择的形状。 |
+| `previewLimit` | `256` | 预览上限，范围 0–65536。设为 0 隐藏轮廓和数量。 |
+| `hintOffsetX` / `hintOffsetY` / `hintOffsetZ` | 各 `0` | 调整左上角提示的位置。正值分别向右、向下、向前移动。 |
+| `excavationShape` | `SHAPELESS` | 上次选择的形状。 |
 
 `256+` 表示预览已达到上限。提高预览上限只会显示更多目标，实际采集数量仍受服务端上限、工具耐久和保护规则限制。匹配方式和方块实体检查通过按键调整，保存在 `local/nove_excavation.dat`。
 
 ### 黑名单与合并组
 
-客户端和服务端都有 `BlockBlacklist` 和 `OreDictionaryBlacklist`，默认均为空。服务端黑名单对所有人有效，客户端黑名单只为自己追加排除项。创造模式也遵守黑名单。
+客户端和服务端都有 `blockBlacklist` 和 `tagBlacklist`，默认均为空。服务端黑名单对所有人有效，客户端黑名单只为自己追加排除项。创造模式也遵守黑名单。
 
-| 方块规则 | 匹配对象 |
-| --- | --- |
-| `minecraft` | 原版的所有方块 |
-| `minecraft:wool` 或 `minecraft:wool:*` | 所有颜色的羊毛 |
-| `minecraft:wool:14` | 红色羊毛 |
+方块规则可以是模组 ID（如 `minecraft`）或完整注册名（如 `minecraft:red_wool`）。标签规则区分大小写，允许使用 `*`。例如 `minecraft:wool` 作为方块标签会匹配各种颜色的羊毛。
 
-方块注册名需要完整填写，只有元数据允许使用 `*`。矿物词典名称区分大小写，支持 `*` 通配。
+服务端的 `mergedBlockGroups` 每项对应一组，组内用英文逗号分隔。每条 `mergedTagGroups` 表达式匹配的方块也各自组成一组。两项默认留空。合并只依据第一格所属的组，不会沿后续方块引入新组。游戏内编辑列表时用英文分号隔开各项。
 
-服务端的 `MergedBlockGroups` 每行定义一组，组内用英文逗号分隔。默认将普通和发光的红石矿石视为同一种方块。`MergedOreGroups` 默认留空，每行将符合该表达式的所有矿物词典名称合为一组。只使用第一格所属的组，后续方块不会引入新的组。
+以下 TOML 示例会排除红色羊毛，将石头和深板岩合为一组，并允许不同矿种互相连锁。
 
-例如，在 `server` 中保留红石矿石的默认合并规则，同时排除红色羊毛并允许不同矿种互相连锁，可以将对应列表改为以下内容。
-
-```text
-S:BlockBlacklist <
-    minecraft:wool:14
->
-S:MergedBlockGroups <
-    minecraft:redstone_ore,minecraft:lit_redstone_ore
->
-S:MergedOreGroups <
-    ore*
->
+```toml
+blockBlacklist = ["minecraft:red_wool"]
+mergedBlockGroups = ["minecraft:stone,minecraft:deepslate"]
+mergedTagGroups = ["forge:ores/*"]
 ```
-
-启用 `ore*` 后，铁矿石和金矿石等不同矿石也能一起采集。若想按矿种分别挖掘，请将 `MergedOreGroups` 留空。

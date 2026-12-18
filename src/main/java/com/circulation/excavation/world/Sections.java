@@ -2,6 +2,7 @@ package com.circulation.excavation.world;
 
 import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import net.minecraft.core.BlockPos;
 
 import java.util.function.BiConsumer;
 
@@ -11,8 +12,7 @@ public final class Sections {
     private long[] bits;
 
     public static long key(int x, int y, int z) {
-        return ((long) (x >> 4) & 0x3ffffffL) << 38
-            | ((long) (y >> 4) & 4095L) << 26 | (z >> 4) & 0x3ffffffL;
+        return BlockPos.asLong(x >> 4, y >> 4, z >> 4);
     }
 
     public static int local(int x, int y, int z) {

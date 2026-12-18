@@ -1,9 +1,9 @@
 package com.circulation.excavation.selection;
 
 import com.circulation.excavation.world.WorldAccess;
-import net.minecraft.block.state.IBlockState;
-import net.minecraft.util.math.BlockPos;
-import net.minecraft.world.chunk.Chunk;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.LevelChunk;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.Arrays;
@@ -11,7 +11,7 @@ import java.util.Arrays;
 final class BlastCursor {
     private final WorldAccess access;
     private final int chunkX, chunkZ, width;
-    private final Chunk[] columns;
+    private final LevelChunk[] columns;
     private final boolean[] checked;
     private final int centerX, centerY, centerZ;
     private final int[] offsets;
@@ -29,7 +29,7 @@ final class BlastCursor {
         chunkZ = (centerZ - radius) >> 4;
         width = ((centerX + radius) >> 4) - chunkX + 1;
         int depth = ((centerZ + radius) >> 4) - chunkZ + 1;
-        columns = new Chunk[width * depth];
+        columns = new LevelChunk[width * depth];
         checked = new boolean[columns.length];
     }
 
@@ -39,15 +39,15 @@ final class BlastCursor {
     }
 
     @Nullable
-    IBlockState state(BlockPos pos) {
-        if (!access.world.isValid(pos)) return null;
+    BlockState state(BlockPos pos) {
+        if (!access.world.isInWorldBounds(pos)) return null;
         int index = ((pos.getZ() >> 4) - chunkZ) * width + (pos.getX() >> 4) - chunkX;
         if (!checked[index]) {
             columns[index] = access.chunk(pos);
             checked[index] = true;
         }
-        Chunk chunk = columns[index];
-        return chunk != null && chunk.isLoaded() ? chunk.getBlockState(pos) : null;
+        LevelChunk chunk = columns[index];
+        return chunk != null ? chunk.getBlockState(pos) : null;
     }
 
     boolean next(BlockPos.MutableBlockPos position) {
@@ -61,7 +61,7 @@ final class BlastCursor {
         }
         int sign = Integer.numberOfTrailingZeros(octants);
         octants &= octants - 1;
-        position.setPos(centerX + ((sign & 1) == 0 ? dx : -dx),
+        position.set(centerX + ((sign & 1) == 0 ? dx : -dx),
             centerY + ((sign & 2) == 0 ? dy : -dy),
             centerZ + ((sign & 4) == 0 ? dz : -dz));
         return true;
