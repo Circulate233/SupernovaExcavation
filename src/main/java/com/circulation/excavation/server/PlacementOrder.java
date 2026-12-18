@@ -1,8 +1,8 @@
 package com.circulation.excavation.server;
 
 import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
-import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.ChunkPos;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.ChunkPos;
 
 final class PlacementOrder {
     private final History history;
@@ -41,7 +41,7 @@ final class PlacementOrder {
             if (Placement.isStatic(history.state(index))) {
                 BlockPos pos = history.position(index);
                 int x = pos.getX(), z = pos.getZ();
-                long key = ChunkPos.asLong(x >> 3, z >> 3);
+                long key = ChunkPos.pack(x >> 3, z >> 3);
                 Columns columns = regions.get(key);
                 if (columns == null) {
                     columns = new Columns();

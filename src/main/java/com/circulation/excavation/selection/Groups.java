@@ -1,13 +1,9 @@
 package com.circulation.excavation.selection;
 
-import net.minecraft.block.Block;
-import net.minecraft.block.state.IBlockState;
-import net.minecraft.init.Blocks;
-import net.minecraft.item.ItemStack;
-import net.minecraft.util.ResourceLocation;
-import net.minecraftforge.fml.common.registry.ForgeRegistries;
-import net.minecraftforge.oredict.OreDictionary;
-import org.jetbrains.annotations.Nullable;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.state.BlockState;
 
 import java.util.BitSet;
 import java.util.IdentityHashMap;
@@ -16,25 +12,26 @@ import java.util.Map;
 public final class Groups {
     public static final Groups EMPTY = new Groups(new String[0], new String[0]);
     private final String[] blocks;
-    private final String[] ores;
-    private Map<Block, Entry> index;
+    private final String[] tags;
+    private Map<Block, BitSet> index;
 
-    public Groups(String[] blocks, String[] ores) {
+    public Groups(String[] blocks, String[] tags) {
         this.blocks = blocks;
-        this.ores = ores;
+        this.tags = tags;
     }
 
-    private static void add(Map<Block, Entry> result, Block block, int meta, int id) {
-        if (block == null || block == Blocks.AIR || meta > 15 || meta < -1) return;
-        Entry e = result.computeIfAbsent(block, ignored -> new Entry());
-        if (meta < 0) {
-            if (e.all == null) e.all = new BitSet();
-            e.all.set(id);
-        } else {
-            if (e.variants == null) e.variants = new BitSet[16];
-            if (e.variants[meta] == null) e.variants[meta] = new BitSet();
-            e.variants[meta].set(id);
-        }
+    public boolean contains(BlockState state) {
+        return groups(state) != null;
+    }
+
+    BitSet groups(BlockState state) {
+        if (blocks.length == 0 && tags.length == 0) return null;
+        if (index == null) build();
+        return index.get(state.getBlock());
+    }
+
+    public void clear() {
+        index = null;
     }
 
     private static boolean matches(String pattern, String name) {
@@ -55,79 +52,35 @@ public final class Groups {
         return i == pattern.length();
     }
 
-    public void clear() {
-        index = null;
-    }
-
-    public boolean contains(IBlockState state) {
-        return groups(state) != null;
-    }
-
-    @Nullable
-    BitSet groups(IBlockState state) {
-        if (blocks.length == 0 && ores.length == 0) return null;
-        if (index == null) build();
-        Entry entry = index.get(state.getBlock());
-        if (entry == null) return null;
-        if (entry.variants == null) return entry.all;
-        int meta = state.getBlock().getMetaFromState(state);
-        return meta >= 0 && meta < 16 && entry.variants[meta] != null ? entry.variants[meta] : entry.all;
-    }
-
     private void build() {
-        Map<Block, Entry> result = new IdentityHashMap<>();
-        for (int id = 0; id < blocks.length; id++) {
-            for (String part : blocks[id].split(",")) {
-                String[] fields = part.trim().split(":", -1);
-                if (fields.length > 3 || fields[0].isEmpty() || fields[0].contains("*")) continue;
-                if (fields.length == 1) {
-                    for (Block block : ForgeRegistries.BLOCKS) {
-                        ResourceLocation name = block.getRegistryName();
-                        if (name != null && name.getNamespace().equals(fields[0])) add(result, block, -1, id);
-                    }
-                    continue;
-                }
-                if (fields[1].isEmpty() || fields[1].contains("*")) continue;
-                int meta = -1;
-                if (fields.length == 3 && !"*".equals(fields[2])) {
-                    try {
-                        meta = Integer.parseInt(fields[2]);
-                    } catch (NumberFormatException ignored) {
-                        continue;
-                    }
-                    if (meta < 0 || meta > 15) continue;
-                }
-                ResourceLocation name = new ResourceLocation(fields[0], fields[1]);
-                if (ForgeRegistries.BLOCKS.containsKey(name))
-                    add(result, ForgeRegistries.BLOCKS.getValue(name), meta, id);
-            }
-        }
-        if (ores.length > 0) {
-            String[] names = OreDictionary.getOreNames();
-            for (int i = 0; i < ores.length; i++) {
-                String pattern = ores[i].trim();
-                if (pattern.isEmpty()) continue;
-                for (String name : names) {
-                    if (!matches(pattern, name)) continue;
-                    for (ItemStack item : OreDictionary.getOres(name, false)) {
-                        if (item.isEmpty()) continue;
-                        int meta = item.getItemDamage();
-                        add(result, Block.getBlockFromItem(item.getItem()),
-                            meta == OreDictionary.WILDCARD_VALUE ? -1 : meta, blocks.length + i);
-                    }
+        Map<Block, BitSet> result = new IdentityHashMap<>();
+        for (int i = 0; i < blocks.length; i++) {
+            for (String part : blocks[i].split(",")) {
+                String rule = part.trim();
+                if (rule.isEmpty()) continue;
+                if (rule.indexOf(':') < 0) {
+                    for (var entry : BuiltInRegistries.BLOCK.entrySet())
+                        if (entry.getKey().identifier().getNamespace().equals(rule))
+                            result.computeIfAbsent(entry.getValue(), ignored -> new BitSet()).set(i);
+                } else {
+                    Identifier id = Identifier.tryParse(rule);
+                    if (id != null && BuiltInRegistries.BLOCK.containsKey(id))
+                        result.computeIfAbsent(BuiltInRegistries.BLOCK.getValue(id), ignored -> new BitSet()).set(i);
                 }
             }
         }
-        for (Entry e : result.values()) {
-            if (e.all != null && e.variants != null) {
-                for (BitSet variant : e.variants) if (variant != null) variant.or(e.all);
+        for (int i = 0; i < tags.length; i++) {
+            String rule = tags[i].trim();
+            if (rule.startsWith("#")) rule = rule.substring(1);
+            if (rule.isEmpty()) continue;
+            var entries = BuiltInRegistries.BLOCK.getTags().iterator();
+            while (entries.hasNext()) {
+                var entry = entries.next();
+                if (!matches(rule, entry.key().location().toString())) continue;
+                for (var holder : entry)
+                    result.computeIfAbsent(holder.value(), ignored -> new BitSet()).set(blocks.length + i);
             }
         }
         index = result;
-    }
-
-    private static final class Entry {
-        BitSet all;
-        BitSet[] variants;
     }
 }

@@ -1,54 +1,59 @@
 package com.circulation.excavation.client;
 
-import com.circulation.excavation.Reference;
 import com.circulation.excavation.Settings;
+import com.circulation.excavation.SupernovaExcavation;
 import com.circulation.excavation.interaction.BucketFill;
 import com.circulation.excavation.network.Messages;
 import com.circulation.excavation.selection.Groups;
 import com.circulation.excavation.selection.Rules;
 import com.circulation.excavation.selection.Shape;
-import com.circulation.excavation.selection.Traversal;
+import com.mojang.blaze3d.platform.InputConstants;
+import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.settings.KeyBinding;
-import net.minecraft.util.EnumActionResult;
-import net.minecraft.util.EnumHand;
-import net.minecraftforge.client.event.MouseEvent;
-import net.minecraftforge.client.event.RenderGameOverlayEvent;
-import net.minecraftforge.client.event.RenderWorldLastEvent;
-import net.minecraftforge.client.settings.IKeyConflictContext;
-import net.minecraftforge.client.settings.KeyConflictContext;
-import net.minecraftforge.common.config.Config;
-import net.minecraftforge.common.config.ConfigManager;
-import net.minecraftforge.event.entity.player.PlayerInteractEvent;
-import net.minecraftforge.fml.client.registry.ClientRegistry;
-import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
-import net.minecraftforge.fml.common.gameevent.InputEvent;
-import net.minecraftforge.fml.common.gameevent.TickEvent;
-import net.minecraftforge.fml.common.network.FMLNetworkEvent;
-import org.lwjgl.input.Keyboard;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
+import net.neoforged.neoforge.client.event.ClientTickEvent;
+import net.neoforged.neoforge.client.event.ExtractLevelRenderStateEvent;
+import net.neoforged.neoforge.client.event.InputEvent;
+import net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent;
+import net.neoforged.neoforge.client.event.RenderGuiEvent;
+import net.neoforged.neoforge.client.event.SubmitCustomGeometryEvent;
+import net.neoforged.neoforge.client.network.ClientPacketDistributor;
+import net.neoforged.neoforge.client.settings.IKeyConflictContext;
+import net.neoforged.neoforge.client.settings.KeyConflictContext;
+import net.neoforged.neoforge.event.TagsUpdatedEvent;
+import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
+import org.lwjgl.glfw.GLFW;
 
 public final class Controls {
-    static final int SHAPE = 1;
-    static final int MATCH = 2;
-
-    private final Minecraft mc = Minecraft.getMinecraft();
-    private final KeyBinding left = bind("mine", Keyboard.KEY_GRAVE);
-    private final KeyBinding right = bind("use", Keyboard.KEY_BACKSLASH);
-    private final KeyBinding undo = bind("undo", Keyboard.KEY_U);
-    private final KeyBinding match = bind("match", Keyboard.KEY_LCONTROL);
-    private final KeyBinding tiles = bind("tiles", -98);
-    private final MatchPreferences preferences = new MatchPreferences(mc.gameDir);
+    private static final KeyMapping.Category CATEGORY = new KeyMapping.Category(SupernovaExcavation.id("controls"));
+    private final KeyMapping mine = new KeyMapping("key.nove_excavation.mine", GLFW.GLFW_KEY_GRAVE_ACCENT, CATEGORY);
+    private final KeyMapping match = new KeyMapping("key.nove_excavation.match", GLFW.GLFW_KEY_LEFT_CONTROL, CATEGORY);
+    private final KeyMapping tile = new KeyMapping("key.nove_excavation.tiles", InputConstants.Type.MOUSE, GLFW.GLFW_MOUSE_BUTTON_MIDDLE, CATEGORY);
+    static final int SHAPE = 1, MATCH = 2;
+    private final KeyMapping use = new KeyMapping("key.nove_excavation.use", GLFW.GLFW_KEY_BACKSLASH, CATEGORY);
+    private final KeyMapping undo = new KeyMapping("key.nove_excavation.undo", GLFW.GLFW_KEY_U, CATEGORY);
+    private final MatchPreferences preferences = new MatchPreferences();
+    private final Hud hud = new Hud(preferences);
+    private Groups excluded = Groups.EMPTY;
+    private boolean synced;
+    private boolean keysShared;
+    private volatile boolean settingsChanged = true;
     private final Preview preview = new Preview();
-    private final Hud overlay = new Hud();
+    private Messages.Input sent;
     private Rules rules;
-    private Groups exclusions = Groups.EMPTY;
-    private boolean hasBlacklist, mining, using;
+    private Object level;
+    private volatile boolean invalidated;
 
-    public Controls() {
+    public void register(RegisterKeyMappingsEvent event) {
         IKeyConflictContext adjusting = new IKeyConflictContext() {
             @Override
             public boolean isActive() {
-                return (mining || using) && preview.visible && mc.inGameHasFocus && mc.currentScreen == null;
+                return preview.visible && mine.isDown() && KeyConflictContext.IN_GAME.isActive();
             }
 
             @Override
@@ -57,174 +62,189 @@ public final class Controls {
             }
         };
         match.setKeyConflictContext(adjusting);
-        tiles.setKeyConflictContext(adjusting);
-        share(mc.gameSettings.keyBindSprint);
-        share(mc.gameSettings.keyBindPickBlock);
+        tile.setKeyConflictContext(adjusting);
+        event.registerCategory(CATEGORY);
+        event.register(mine);
+        event.register(use);
+        event.register(undo);
+        event.register(match);
+        event.register(tile);
     }
 
-    private static KeyBinding bind(String name, int key) {
-        KeyBinding result = new KeyBinding("key.nove_excavation." + name, key, Reference.MOD_NAME);
-        ClientRegistry.registerKeyBinding(result);
-        return result;
-    }
-
-    private void share(KeyBinding vanilla) {
+    private void share(KeyMapping vanilla, IKeyConflictContext adjusting) {
         IKeyConflictContext original = vanilla.getKeyConflictContext();
         vanilla.setKeyConflictContext(new IKeyConflictContext() {
             @Override
             public boolean isActive() {
-                int code = vanilla.getKeyCode();
-                return original.isActive() && !(code == match.getKeyCode() && match.isKeyDown())
-                    && !(code == tiles.getKeyCode() && tiles.isKeyDown());
+                return original.isActive() && !(adjusting.isActive()
+                    && (match.isActiveAndMatches(vanilla.getKey()) || tile.isActiveAndMatches(vanilla.getKey())));
             }
 
             @Override
             public boolean conflicts(IKeyConflictContext other) {
-                return other != match.getKeyConflictContext() && original.conflicts(other);
+                return other != adjusting && original.conflicts(other);
             }
         });
     }
 
-    private int adjustments() {
-        return (mc.player.isSneaking() ? SHAPE : 0) | (match.isKeyDown() ? MATCH : 0);
-    }
-
-    public void receive(Settings.Server config) {
-        mc.addScheduledTask(() -> {
-            boolean login = rules == null;
-            rules = new Rules(config);
-            if (!Settings.client.shape.enabled(config)) save(Shape.SHAPELESS);
-            if (login) updateBlacklist();
-            Messages.input(mining, using, false);
-            preview.invalidate();
-        });
-    }
-
     public void reload() {
-        if (rules == null) return;
-        if (!Settings.client.shape.enabled(rules.config)) save(Shape.SHAPELESS);
-        updateBlacklist();
-        Messages.input(mining, using, true);
-        preview.invalidate();
-    }
-
-    private void updateBlacklist() {
-        Settings.Client settings = Settings.client;
-        boolean nonEmpty = settings.blockBlacklist.length != 0 || settings.oreBlacklist.length != 0;
-        exclusions = nonEmpty ? new Groups(settings.blockBlacklist, settings.oreBlacklist) : Groups.EMPTY;
-        if (nonEmpty || hasBlacklist) Messages.exclusions();
-        hasBlacklist = nonEmpty;
+        settingsChanged = true;
+        invalidated = true;
     }
 
     @SubscribeEvent
-    public void disconnect(FMLNetworkEvent.ClientDisconnectionFromServerEvent event) {
-        mc.addScheduledTask(() -> {
+    public void disconnect(ClientPlayerNetworkEvent.LoggingOut event) {
+        synced = false;
+        settingsChanged = true;
+        sent = null;
+        level = null;
+        rules = null;
+        excluded = Groups.EMPTY;
+        preview.reset();
+    }
+
+    @SubscribeEvent
+    public void tags(TagsUpdatedEvent event) {
+        invalidated = true;
+    }
+
+    @SubscribeEvent
+    public void tick(ClientTickEvent.Post event) {
+        if (!keysShared) {
+            var options = Minecraft.getInstance().options;
+            share(options.keySprint, match.getKeyConflictContext());
+            share(options.keyPickItem, tile.getKeyConflictContext());
+            keysShared = true;
+        }
+        update(true);
+    }
+
+    private void update(boolean refreshPreview) {
+        Minecraft mc = Minecraft.getInstance();
+        if (level != mc.level || invalidated) {
+            invalidated = false;
+            level = mc.level;
+            excluded.clear();
             rules = null;
-            exclusions = Groups.EMPTY;
-            hasBlacklist = mining = using = false;
             preview.reset();
-            Traversal.releaseTileCache();
-        });
-    }
-
-    private void save(Shape shape) {
-        Settings.client.shape = shape;
-        ConfigManager.sync(Reference.MOD_ID, Config.Type.INSTANCE);
-    }
-
-    private void keys() {
-        if (rules == null || mc.player == null) return;
-        boolean down = mc.currentScreen == null && mc.inGameHasFocus;
-        boolean l = down && left.isKeyDown(), r = down && right.isKeyDown();
-        if (l != mining || r != using) {
-            mining = l;
-            using = r;
-            Messages.input(l, r, false);
-            if (!l && !r) preview.reset();
-            else if (mc.world != null) preview.update(mc, rules, exclusions, !mining);
         }
-        while (tiles.isPressed()) {
-            if (!(l || r) || mc.world == null) continue;
-            preview.update(mc, rules, exclusions, !mining);
-            if (!preview.visible) continue;
-            Settings.client.matchTiles = !Settings.client.matchTiles;
+        if (mc.player == null || mc.level == null || mc.getConnection() == null || !Settings.SERVER_SPEC.isLoaded()) return;
+        boolean reload = settingsChanged;
+        if (reload) {
+            settingsChanged = false;
+            String[] blocks = Settings.BLOCKS.get().toArray(String[]::new);
+            String[] tags = Settings.TAG_BLACKLIST.get().toArray(String[]::new);
+            boolean nonEmpty = blocks.length + tags.length != 0;
+            if (nonEmpty || synced) ClientPacketDistributor.sendToServer(new Messages.Exclusions(blocks, tags));
+            excluded = nonEmpty ? new Groups(blocks, tags) : Groups.EMPTY;
+            synced = nonEmpty;
+        }
+        boolean active = mc.screen == null && mc.isWindowActive() && mc.player.isAlive();
+        boolean right = !mine.isDown() && use.isDown();
+        boolean held = active && (mine.isDown() || right);
+        while (undo.consumeClick()) if (active) ClientPacketDistributor.sendToServer(new Messages.Undo());
+        boolean toggle = false;
+        while (tile.consumeClick()) toggle = !toggle;
+        if (!held || right || !preview.visible) {
+            match.setDown(false);
+            tile.setDown(false);
+        }
+        if (!held && sent == null) return;
+        if (rules == null) rules = new Rules(new Settings.Server());
+        if (toggle && held && !right && preview.visible) {
+            preferences.tiles = !preferences.tiles;
             preferences.save();
-            refreshSelection();
         }
-        while (undo.isPressed()) if (down) Messages.undo();
-    }
-
-    @SubscribeEvent
-    public void keyboard(InputEvent.KeyInputEvent event) {
-        keys();
-    }
-
-    @SubscribeEvent
-    public void mouse(InputEvent.MouseInputEvent event) {
-        keys();
+        Shape shape = Settings.SHAPE.get();
+        if (!shape.enabled(rules.config)) shape = Shape.SHAPELESS;
+        Messages.Input input = new Messages.Input(held, shape, preferences.mode, preferences.tiles, right, false);
+        if (!input.equals(sent) || reload) {
+            ClientPacketDistributor.sendToServer(reload ? new Messages.Input(held, shape, preferences.mode, preferences.tiles, right, true) : input);
+            sent = held ? input : null;
+            preview.reset();
+        }
+        if (!refreshPreview) return;
+        BlockHitResult hit = right ? BucketFill.trace(mc.player) : null;
+        if (hit == null && mc.hitResult instanceof BlockHitResult target) hit = target;
+        if (held && hit != null && hit.getType() == HitResult.Type.BLOCK)
+            preview.update(mc.player, hit, rules, excluded, input);
+        else preview.reset();
     }
 
     private boolean filling(PlayerInteractEvent event) {
-        return event.getWorld().isRemote && event.getEntityPlayer() == mc.player && event.getHand() == EnumHand.MAIN_HAND
-            && using && !mining && rules != null && rules.config.maxBlocks > 0 && BucketFill.trace(mc.player) != null;
+        return event.getLevel().isClientSide() && event.getHand() == InteractionHand.MAIN_HAND
+            && sent != null && sent.right() && rules != null && rules.config.maxBlocks > 0
+            && BucketFill.trace(event.getEntity()) != null;
     }
 
     @SubscribeEvent
-    public void bucketBlock(PlayerInteractEvent.RightClickBlock event) {
+    public void useBlock(PlayerInteractEvent.RightClickBlock event) {
         if (!filling(event)) return;
+        event.setCancellationResult(InteractionResult.PASS);
         event.setCanceled(true);
-        event.setCancellationResult(EnumActionResult.PASS);
     }
 
     @SubscribeEvent
-    public void bucketItem(PlayerInteractEvent.RightClickItem event) {
+    public void useBucket(PlayerInteractEvent.RightClickItem event) {
         if (!filling(event)) return;
+        event.setCancellationResult(InteractionResult.SUCCESS);
         event.setCanceled(true);
-        event.setCancellationResult(EnumActionResult.SUCCESS);
     }
 
     @SubscribeEvent
-    public void tick(TickEvent.ClientTickEvent event) {
-        if (event.phase != TickEvent.Phase.END) return;
-        keys();
-        if (rules != null && mc.world != null && mc.player != null && (mining || using))
-            preview.update(mc, rules, exclusions, !mining);
-    }
-
-    @SubscribeEvent
-    public void wheel(MouseEvent event) {
-        if (event.getDwheel() == 0 || rules == null || mc.player == null || mc.world == null
-            || mc.currentScreen != null || !mc.inGameHasFocus || !(mining || using)) return;
-        preview.update(mc, rules, exclusions, !mining);
-        if (!preview.visible) return;
-        int active = adjustments();
-        if (active == 0) return;
-        event.setCanceled(true);
-        int direction = event.getDwheel() > 0 ? -1 : 1;
-        if ((active & SHAPE) != 0) save(Settings.client.shape.next(direction, rules.config));
-        if ((active & MATCH) != 0) {
-            Settings.client.matching = Settings.client.matching.next(direction);
+    public void scroll(InputEvent.MouseScrollingEvent event) {
+        Minecraft mc = Minecraft.getInstance();
+        if (!preview.visible || mc.player == null || sent == null || event.getScrollDeltaY() == 0) return;
+        boolean shape = mc.player.isShiftKeyDown();
+        boolean mode = !sent.right() && match.isDown();
+        if (!shape && !mode) return;
+        int direction = event.getScrollDeltaY() > 0 ? -1 : 1;
+        if (shape) {
+            Settings.SHAPE.set(sent.shape().next(direction, rules.config));
+            Settings.CLIENT_SPEC.save();
+        }
+        if (mode) {
+            Settings.Match[] values = Settings.Match.values();
+            preferences.mode = values[Math.floorMod(preferences.mode.ordinal() + direction, values.length)];
             preferences.save();
         }
-        refreshSelection();
-    }
-
-    private void refreshSelection() {
-        preview.invalidate();
-        Messages.input(mining, using, false);
-        preview.update(mc, rules, exclusions, !mining);
+        update(true);
+        event.setCanceled(true);
     }
 
     @SubscribeEvent
-    public void hud(RenderGameOverlayEvent.Post event) {
-        if (event.getType() == RenderGameOverlayEvent.ElementType.ALL && preview.visible && rules != null
-            && mc.player != null && !mc.gameSettings.hideGUI)
-            overlay.draw(mc, event.getResolution(), rules.config, preview, adjustments(), match, tiles, undo);
+    public void interact(InputEvent.InteractionKeyMappingTriggered event) {
+        if (event.isAttack() || event.isUseItem()) update(false);
     }
 
     @SubscribeEvent
-    public void render(RenderWorldLastEvent event) {
-        if (preview.visible && mc.getRenderViewEntity() != null)
-            preview.outline.draw(mc.getRenderViewEntity(), event.getPartialTicks());
+    public void extract(ExtractLevelRenderStateEvent event) {
+        if (preview.visible) preview.outline.extract(event);
+    }
+
+    @SubscribeEvent
+    public void render(SubmitCustomGeometryEvent event) {
+        Outline.draw(event);
+    }
+
+    private int modifiers(Minecraft mc) {
+        return (mc.player != null && mc.player.isShiftKeyDown() ? SHAPE : 0)
+            | (!sent.right() && match.isDown() ? MATCH : 0);
+    }
+
+    @SubscribeEvent
+    public void backgroundHints(RenderGuiEvent.Pre event) {
+        Minecraft mc = Minecraft.getInstance();
+        if (sent == null || !preview.visible || mc.options.hideGui || Settings.Z.get() >= 0) return;
+        var gui = event.getGuiGraphics();
+        hud.hints(mc, gui, modifiers(mc), match, tile, undo, preview.action == null, sent.shape());
+        gui.nextStratum();
+    }
+
+    @SubscribeEvent
+    public void hud(RenderGuiEvent.Post event) {
+        Minecraft mc = Minecraft.getInstance();
+        if (sent == null || !preview.visible || mc.options.hideGui) return;
+        hud.draw(mc, event.getGuiGraphics(), rules.config, preview, modifiers(mc), match, tile, undo, sent.shape());
     }
 }

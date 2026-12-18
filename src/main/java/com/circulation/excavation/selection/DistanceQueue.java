@@ -1,9 +1,8 @@
 package com.circulation.excavation.selection;
 
-import net.minecraft.util.math.BlockPos;
+import net.minecraft.core.BlockPos;
 
 import java.util.Arrays;
-import java.util.BitSet;
 
 final class DistanceQueue {
     private static final int SIDE = 32;
@@ -21,9 +20,11 @@ final class DistanceQueue {
     }
 
     private final BlockPos center;
-    private final BitSet local = new BitSet();
+    private long[] local = new long[1];
+    private int size;
     private int first = Integer.MAX_VALUE;
     private Distant distant;
+
     DistanceQueue(BlockPos center) {
         this.center = center;
     }
@@ -56,8 +57,11 @@ final class DistanceQueue {
         int offset = Math.abs(dx) * LIMIT + Math.abs(dy) * SIDE + Math.abs(dz);
         int octant = (dx < 0 ? 1 : 0) | (dy < 0 ? 2 : 0) | (dz < 0 ? 4 : 0);
         int index = RANK[offset] * 8 + octant;
-        first = Math.min(first, index);
-        local.set(index);
+        int word = index >>> 6;
+        if (word >= local.length) local = Arrays.copyOf(local, Math.max(word + 1, local.length << 1));
+        first = Math.min(first, word);
+        local[word] |= 1L << index;
+        size++;
         return 0;
     }
 
@@ -67,14 +71,17 @@ final class DistanceQueue {
     }
 
     boolean poll(BlockPos.MutableBlockPos pos) {
-        if (local.isEmpty()) return distant != null && distant.poll(pos);
-        first = local.nextSetBit(first);
-        local.clear(first);
-        int offset = OFFSETS[first >>> 3];
+        if (size == 0) return distant != null && distant.poll(pos);
+        while (local[first] == 0) first++;
+        long bits = local[first];
+        int index = (first << 6) + Long.numberOfTrailingZeros(bits);
+        local[first] = bits & (bits - 1);
+        if (--size == 0) first = Integer.MAX_VALUE;
+        int offset = OFFSETS[index >>> 3];
         int dx = offset >>> 16 & 255, dy = offset >>> 8 & 255, dz = offset & 255;
-        pos.setPos(center.getX() + ((first & 1) == 0 ? dx : -dx),
-            center.getY() + ((first & 2) == 0 ? dy : -dy),
-            center.getZ() + ((first & 4) == 0 ? dz : -dz));
+        pos.set(center.getX() + ((index & 1) == 0 ? dx : -dx),
+            center.getY() + ((index & 2) == 0 ? dy : -dy),
+            center.getZ() + ((index & 4) == 0 ? dz : -dz));
         return true;
     }
 
@@ -96,12 +103,12 @@ final class DistanceQueue {
                 i = parent;
             }
             distance[i] = priority;
-            coordinates[i] = pos.toLong();
+            coordinates[i] = pos.asLong();
         }
 
         boolean poll(BlockPos.MutableBlockPos pos) {
             if (size == 0) return false;
-            pos.setPos(BlockPos.fromLong(coordinates[0]));
+            pos.set(BlockPos.of(coordinates[0]));
             if (--size == 0) return true;
             int i = 0;
             while (i < size / 2) {

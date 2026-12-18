@@ -1,17 +1,32 @@
 package com.circulation.excavation.client;
 
+import com.circulation.excavation.SupernovaExcavation;
 import com.circulation.excavation.world.Sections;
+import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.mojang.blaze3d.vertex.VertexConsumer;
+import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
-import net.minecraft.client.renderer.GlStateManager;
-import net.minecraft.entity.Entity;
-import net.minecraft.util.math.BlockPos;
-import org.lwjgl.opengl.GL11;
+import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.renderer.rendertype.RenderSetup;
+import net.minecraft.client.renderer.rendertype.RenderType;
+import net.minecraft.core.BlockPos;
+import net.minecraft.util.context.ContextKey;
+import net.neoforged.neoforge.client.event.ExtractLevelRenderStateEvent;
+import net.neoforged.neoforge.client.event.RegisterRenderPipelinesEvent;
+import net.neoforged.neoforge.client.event.SubmitCustomGeometryEvent;
+import org.joml.Matrix4f;
 
 import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.Iterator;
+import java.util.Optional;
 
 final class Outline {
+    private static final ContextKey<Lines[]> OUTLINE = new ContextKey<>(SupernovaExcavation.id("outline"));
+    private static final RenderPipeline PIPELINE = RenderPipeline.builder(RenderPipelines.LINES_SNIPPET)
+        .withLocation(SupernovaExcavation.id("pipeline/outline")).withDepthStencilState(Optional.empty()).build();
+    private static final RenderType TYPE = RenderType.create("nove_excavation_outline", RenderSetup.builder(PIPELINE).createRenderSetup());
+    private Lines[] visible;
     private final Long2ObjectOpenHashMap<Mesh> meshes = new Long2ObjectOpenHashMap<>();
     private final ArrayDeque<Mesh> rebuild = new ArrayDeque<>();
     private Sections building, queued;
@@ -29,10 +44,10 @@ final class Outline {
         queued = null;
         for (Mesh mesh : meshes.values()) mesh.live = false;
         building.forEach((key, bits) -> {
-            Mesh mesh = meshes.get(key.longValue());
+            Mesh mesh = meshes.get(key);
             if (mesh == null) {
                 mesh = new Mesh(key);
-                meshes.put(key.longValue(), mesh);
+                meshes.put(key, mesh);
             }
             mesh.live = true;
             if (!Arrays.equals(mesh.cells, bits)) {
@@ -50,7 +65,7 @@ final class Outline {
         long deadline = System.nanoTime() + 1500000L;
         if (building == null) prepare();
         while (!rebuild.isEmpty()) {
-            if (!rebuild.getFirst().build(building)) return;
+            rebuild.getFirst().build(building);
             rebuild.removeFirst();
             if (!rebuild.isEmpty() && System.nanoTime() - deadline >= 0) return;
         }
@@ -58,55 +73,65 @@ final class Outline {
         while (it.hasNext()) {
             Mesh mesh = it.next();
             if (!mesh.live) {
-                mesh.dispose();
                 it.remove();
             } else mesh.commit();
         }
+        visible = meshes.values().stream().map(mesh -> mesh.lines).toArray(Lines[]::new);
         building = null;
     }
 
     void clear() {
-        for (Mesh mesh : meshes.values()) mesh.dispose();
+        visible = null;
         meshes.clear();
         rebuild.clear();
         building = queued = null;
     }
 
-    void draw(Entity camera, float partial) {
-        if (busy()) update();
-        if (meshes.isEmpty()) return;
-        double x = camera.lastTickPosX + (camera.posX - camera.lastTickPosX) * partial;
-        double y = camera.lastTickPosY + (camera.posY - camera.lastTickPosY) * partial;
-        double z = camera.lastTickPosZ + (camera.posZ - camera.lastTickPosZ) * partial;
-        GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_LINE_BIT | GL11.GL_CURRENT_BIT | GL11.GL_DEPTH_BUFFER_BIT);
-        try {
-            GL11.glDisable(GL11.GL_TEXTURE_2D);
-            GL11.glDisable(GL11.GL_LIGHTING);
-            GL11.glDisable(GL11.GL_FOG);
-            GL11.glDisable(GL11.GL_DEPTH_TEST);
-            GL11.glDepthMask(false);
-            GL11.glLineWidth(1.6F);
-            GL11.glColor4f(1, 1, 1, 1);
-            for (Mesh mesh : meshes.values()) {
-                if (mesh.list == 0) continue;
-                GlStateManager.pushMatrix();
-                GlStateManager.translate(mesh.x - x, mesh.y - y, mesh.z - z);
-                GlStateManager.callList(mesh.list);
-                GlStateManager.popMatrix();
-            }
-        } finally {
-            GL11.glPopAttrib();
-        }
+    static void register(RegisterRenderPipelinesEvent event) {
+        event.registerPipeline(PIPELINE);
     }
+
+    void extract(ExtractLevelRenderStateEvent event) {
+        if (busy()) update();
+        if (visible != null && visible.length > 0) event.getRenderState().setRenderData(OUTLINE, visible);
+    }
+
+    static void draw(SubmitCustomGeometryEvent event) {
+        var state = event.getLevelRenderState();
+        Lines[] lines = state.getRenderData(OUTLINE);
+        if (lines == null) return;
+        var camera = state.cameraRenderState.pos;
+        event.getSubmitNodeCollector().submitCustomGeometry(event.getPoseStack(), TYPE, (pose, buffer) -> {
+            for (Lines mesh : lines) {
+                float x = (float) (mesh.x - camera.x);
+                float y = (float) (mesh.y - camera.y);
+                float z = (float) (mesh.z - camera.z);
+                for (int i = 0; i < mesh.vertices.length; i += 2) {
+                    int a = mesh.vertices[i], b = mesh.vertices[i + 1];
+                    int axis = b - a;
+                    vertex(buffer, pose.pose(), x, y, z, a, axis);
+                    vertex(buffer, pose.pose(), x, y, z, b, axis);
+                }
+            }
+        });
+    }
+
+    private static void vertex(VertexConsumer buffer, Matrix4f pose, float x, float y, float z, int v, int axis) {
+        buffer.addVertex(pose, x + (v & 31), y + (v >> 5 & 31), z + (v >> 10)).setColor(-1)
+            .setNormal(axis == 1 ? 1 : 0, axis == 32 ? 1 : 0, axis == 1024 ? 1 : 0).setLineWidth(1.6F);
+    }
+
+    private record Lines(int x, int y, int z, int[] vertices) {}
 
     private static final class Mesh {
         final int x, y, z;
         long[] cells;
         boolean live, dirty;
-        int list, staged;
+        final IntArrayList staged = new IntArrayList();
+        Lines lines;
 
         Mesh(long key) {
-            BlockPos section = BlockPos.fromLong(key);
+            BlockPos section = BlockPos.of(key);
             x = section.getX() << 4;
             y = section.getY() << 4;
             z = section.getZ() << 4;
@@ -123,27 +148,26 @@ final class Outline {
         }
 
         void commit() {
-            if (staged == 0) return;
-            if (list != 0) GlStateManager.glDeleteLists(list, 1);
-            list = staged;
-            staged = 0;
+            if (!dirty) return;
+            lines = new Lines(x, y, z, staged.toIntArray());
             dirty = false;
         }
 
-        void dispose() {
-            if (list != 0) GlStateManager.glDeleteLists(list, 1);
-            if (staged != 0) GlStateManager.glDeleteLists(staged, 1);
-        }
-
-        boolean build(Sections all) {
-            staged = GL11.glGenLists(1);
-            if (staged == 0) return false;
-            GlStateManager.glNewList(staged, GL11.GL_COMPILE);
-            GlStateManager.glBegin(GL11.GL_LINES);
-            for (int word = 0; word < 64; word++) {
-                for (long set = cells[word]; set != 0; set &= set - 1) {
-                    int i = word * 64 + Long.numberOfTrailingZeros(set);
-                    int a = i & 15, b = i >> 8, c = i >> 4 & 15;
+        void build(Sections all) {
+            staged.clear();
+            for (int row = 0; row < 256; row++) {
+                int set = rowBits(row);
+                if (set == 0) continue;
+                int b = row >> 4, c = row & 15;
+                if (b > 0 && b < 15 && c > 0 && c < 15) {
+                    int surrounded = set & rowBits(row - 1) & rowBits(row + 1)
+                        & rowBits(row - 16) & rowBits(row + 16);
+                    int interior = surrounded & (surrounded << 1) & (surrounded >>> 1)
+                        & rowBits(row - 17) & rowBits(row - 15) & rowBits(row + 15) & rowBits(row + 17);
+                    set &= ~interior;
+                }
+                for (; set != 0; set &= set - 1) {
+                    int a = Integer.numberOfTrailingZeros(set);
                     for (int u = -1; u <= 1; u += 2) {
                         for (int v = -1; v <= 1; v += 2) {
                             edge(all, a, b, c, 0, u, v);
@@ -153,22 +177,30 @@ final class Outline {
                     }
                 }
             }
-            GlStateManager.glEnd();
-            GlStateManager.glEndList();
-            return true;
+        }
+
+        private int rowBits(int row) {
+            return (int) (cells[row >>> 2] >>> (row << 4)) & 0xffff;
+        }
+
+        private boolean contains(Sections all, int a, int b, int c) {
+            if (((a | b | c) & ~15) != 0) return all.contains(x + a, y + b, z + c);
+            int i = (b << 8) | (c << 4) | a;
+            return (cells[i >>> 6] & (1L << i)) != 0;
         }
 
         private void edge(Sections all, int a, int b, int c, int dx, int dy, int dz) {
-            boolean side1 = dx == 0 ? all.contains(x + a, y + b + dy, z + c)
-                : all.contains(x + a + dx, y + b, z + c);
-            boolean side2 = dz == 0 ? all.contains(x + a, y + b + dy, z + c)
-                : all.contains(x + a, y + b, z + c + dz);
+            boolean side1 = dx == 0 ? contains(all, a, b + dy, c)
+                : contains(all, a + dx, b, c);
+            boolean side2 = dz == 0 ? contains(all, a, b + dy, c)
+                : contains(all, a, b, c + dz);
             if (side1 != side2) return;
-            boolean diagonal = all.contains(x + a + dx, y + b + dy, z + c + dz);
+            boolean diagonal = contains(all, a + dx, b + dy, c + dz);
             if (diagonal && (side1 || (dx != 0 ? dx : dy) < 0)) return;
             int sx = a + Math.max(0, dx), sy = b + Math.max(0, dy), sz = c + Math.max(0, dz);
-            GlStateManager.glVertex3f(sx, sy, sz);
-            GlStateManager.glVertex3f(sx + (dx == 0 ? 1 : 0), sy + (dy == 0 ? 1 : 0), sz + (dz == 0 ? 1 : 0));
+            int start = sx | sy << 5 | sz << 10;
+            staged.add(start);
+            staged.add(start + (dx == 0 ? 1 : dy == 0 ? 32 : 1024));
         }
     }
 }

@@ -1,14 +1,14 @@
 package com.circulation.excavation.selection;
 
-import net.minecraft.block.state.IBlockState;
-import net.minecraft.util.math.BlockPos;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.block.state.BlockState;
 
 import java.util.Arrays;
 
 public final class TargetBatch {
     public static final int CAPACITY = 8192;
     private long[] positions = new long[64];
-    private IBlockState[] states = new IBlockState[64];
+    private BlockState[] states = new BlockState[64];
     private int start, end;
     private boolean exhausted;
 
@@ -45,7 +45,7 @@ public final class TargetBatch {
                     positions = Arrays.copyOf(positions, end << 1);
                     states = Arrays.copyOf(states, end << 1);
                 }
-                positions[end] = search.position.toLong();
+                positions[end] = search.position.asLong();
                 states[end++] = search.state;
             }
             if ((++steps & interval) == 0 && System.nanoTime() - (end == 0 ? idleDeadline : deadline) >= 0) break;
@@ -53,13 +53,13 @@ public final class TargetBatch {
         if (search.atLimit()) exhausted = true;
     }
 
-    public IBlockState state() {
+    public BlockState state() {
         return states[start];
     }
 
     public BlockPos remove() {
         states[start] = null;
-        return BlockPos.fromLong(positions[start++]);
+        return BlockPos.of(positions[start++]);
     }
 
     public void clear() {

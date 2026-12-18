@@ -2,116 +2,111 @@ package com.circulation.excavation.selection;
 
 import com.circulation.excavation.Settings;
 import com.circulation.excavation.world.WorldAccess;
-import net.minecraft.block.Block;
-import net.minecraft.block.BlockBush;
-import net.minecraft.block.BlockCocoa;
-import net.minecraft.block.BlockCrops;
-import net.minecraft.block.BlockNetherWart;
-import net.minecraft.block.BlockSapling;
-import net.minecraft.block.state.IBlockState;
-import net.minecraft.nbt.NBTTagCompound;
-import net.minecraft.tileentity.TileEntity;
-import net.minecraft.util.math.BlockPos;
-import net.minecraftforge.common.property.IExtendedBlockState;
-import org.jetbrains.annotations.Nullable;
+import net.minecraft.core.BlockPos;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.CocoaBlock;
+import net.minecraft.world.level.block.CropBlock;
+import net.minecraft.world.level.block.NetherWartBlock;
+import net.minecraft.world.level.block.SaplingBlock;
+import net.minecraft.world.level.block.VegetationBlock;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.entity.BlockEntityType;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.Property;
 
 import java.util.BitSet;
-import java.util.Collections;
-import java.util.Map;
+import java.util.Set;
 
 final class MatchSnapshot {
+    private static final Set<String> TRANSIENT = Set.of("axis", "facing", "rotation", "distance", "powered",
+        "lit", "waterlogged", "north", "east", "south", "west", "up", "down", "snowy", "shape");
     final int plant;
     private final WorldAccess access;
     private final Groups groups;
     private final BitSet originalGroups;
-    private final Settings.Match match;
+    private final Settings.Match mode;
+    private final BlockState first;
     private final boolean checkTile;
-    private final Block block;
-    private final int meta;
-    private final IBlockState actual;
-    private final Map<?, ?> unlisted;
-    private final Class<?> type;
-    private final NBTTagCompound data;
-    private boolean vanillaNBT;
+    private final BlockEntityType<?> type;
+    private final CompoundTag data;
 
-    MatchSnapshot(WorldAccess access, Groups groups, BlockPos pos, IBlockState state, Settings.Match match, boolean checkTile) {
+    MatchSnapshot(WorldAccess access, Groups groups, BlockPos pos, BlockState state, Settings.Match mode, boolean tiles) {
         this.access = access;
         this.groups = groups;
-        this.match = match;
-        this.checkTile = checkTile;
+        this.first = state;
+        this.mode = mode;
+        checkTile = tiles;
         originalGroups = groups.groups(state);
-        block = state.getBlock();
-        plant = plantType(block);
-        meta = match == Settings.Match.PARTIAL ? block.getMetaFromState(state) : 0;
-        actual = match == Settings.Match.STRICT ? extended(state, pos) : null;
-        unlisted = unlisted(actual);
-        TileEntity tile = checkTile && block.hasTileEntity(state) ? access.world.getTileEntity(pos) : null;
-        type = tile == null ? null : tile.getClass();
-        data = tile == null ? null : ReusableNBTTagCompound.snapshot(tile);
+        plant = plantType(state.getBlock());
+        BlockEntity tile = tiles && state.hasBlockEntity() ? access.world.getBlockEntity(pos) : null;
+        type = tile == null ? null : tile.getType();
+        data = tile == null ? null : snapshot(tile);
+    }
+
+    private CompoundTag snapshot(BlockEntity tile) {
+        CompoundTag tag = tile.saveWithoutMetadata(access.world.registryAccess());
+        tag.remove("x");
+        tag.remove("y");
+        tag.remove("z");
+        return tag;
+    }
+
+    static boolean grass(BlockState state) {
+        return state.is(Blocks.SHORT_GRASS) || state.is(Blocks.TALL_GRASS)
+            || state.is(Blocks.FERN) || state.is(Blocks.LARGE_FERN);
     }
 
     static int plantType(Block block) {
-        if (block instanceof BlockCrops || block instanceof BlockNetherWart) return 1;
-        if (block instanceof BlockSapling) return 2;
-        if (block instanceof BlockCocoa) return 3;
-        return block instanceof BlockBush ? 4 : 0;
+        if (block instanceof CropBlock || block instanceof NetherWartBlock) return 1;
+        if (block instanceof SaplingBlock) return 2;
+        if (block instanceof CocoaBlock) return 3;
+        return block instanceof VegetationBlock ? 4 : 0;
     }
 
-    private static Map<?, ?> unlisted(@Nullable IBlockState state) {
-        return state instanceof IExtendedBlockState extended
-            ? extended.getUnlistedProperties() : Collections.emptyMap();
+    static boolean sameVariant(BlockState original, BlockState other) {
+        if (original == other) return true;
+        if (!other.is(original.getBlock())) return false;
+        for (Property<?> property : original.getProperties()) {
+            if (!TRANSIENT.contains(property.getName()) && !original.getValue(property).equals(other.getValue(property)))
+                return false;
+        }
+        return true;
     }
 
-    boolean candidate(IBlockState state) {
-        return state.getBlock() == block || plant != 0 && plantType(state.getBlock()) == plant
+    boolean candidate(BlockState state) {
+        return state.is(first.getBlock()) || plant != 0 && plantType(state.getBlock()) == plant
             || originalGroups != null && groups.groups(state) != null;
     }
 
     boolean dynamic() {
-        return type != null || match == Settings.Match.STRICT;
+        return type != null;
     }
 
-    boolean recheck(BlockPos pos, IBlockState state) {
-        return match != Settings.Match.STRICT && !(checkTile && state.getBlock().hasTileEntity(state))
-            || matches(pos, state);
+    boolean recheck(BlockPos pos, BlockState state) {
+        return !checkTile || !state.hasBlockEntity() || matches(pos, state);
     }
 
-    boolean recheckChanged(BlockPos pos, IBlockState state) {
-        if (state.getBlock() != block || originalGroups != null || plant != 0) return matches(pos, state);
-        return match != Settings.Match.STRICT || unlisted.equals(unlisted(extended(state, pos)));
+    boolean recheckChanged(BlockPos pos, BlockState state) {
+        return state.is(first.getBlock()) || matches(pos, state);
     }
 
-    boolean matches(BlockPos pos, IBlockState state) {
+    boolean matches(BlockPos pos, BlockState state) {
         if (originalGroups != null) {
-            BitSet candidate = groups.groups(state);
-            if (candidate != null && originalGroups.intersects(candidate)) return true;
+            BitSet other = groups.groups(state);
+            if (other != null && originalGroups.intersects(other)) return true;
         }
         if (plant != 0) {
             if (plantType(state.getBlock()) != plant) return false;
         } else {
-            if (state.getBlock() != block) return false;
-            if (match == Settings.Match.PARTIAL && block.getMetaFromState(state) != meta) return false;
-            if (match == Settings.Match.STRICT) {
-                IBlockState other = extended(state, pos);
-                if (!actual.getProperties().equals(other.getProperties()) || !unlisted.equals(unlisted(other)))
-                    return false;
-            }
+            if (!state.is(first.getBlock())) return false;
+            if (mode == Settings.Match.STRICT && first != state) return false;
+            if (mode == Settings.Match.PARTIAL && !sameVariant(first, state)) return false;
         }
         if (!checkTile) return true;
-        TileEntity tile = state.getBlock().hasTileEntity(state) ? access.world.getTileEntity(pos) : null;
-        if (tile == null) return type == null;
-        if (type != tile.getClass()) return false;
-        if (!vanillaNBT) {
-            try {
-                return ReusableNBTTagCompound.matches(tile, data);
-            } catch (RuntimeException incompatible) {
-                vanillaNBT = true;
-            }
-        }
-        return data.equals(ReusableNBTTagCompound.snapshot(tile));
-    }
-
-    private IBlockState extended(IBlockState state, BlockPos pos) {
-        return block.getExtendedState(state.getActualState(access.world, pos), access.world, pos);
+        if (!state.hasBlockEntity()) return type == null;
+        BlockEntity tile = access.world.getBlockEntity(pos);
+        return tile != null && tile.getType() == type && data != null && data.equals(snapshot(tile));
     }
 }

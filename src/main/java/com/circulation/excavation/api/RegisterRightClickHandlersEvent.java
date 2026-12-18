@@ -1,6 +1,6 @@
 package com.circulation.excavation.api;
 
-import net.minecraftforge.fml.common.eventhandler.Event;
+import net.neoforged.bus.api.Event;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.Objects;

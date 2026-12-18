@@ -1,7 +1,7 @@
 package com.circulation.excavation.selection;
 
 import com.circulation.excavation.world.Sections;
-import net.minecraft.util.math.BlockPos;
+import net.minecraft.core.BlockPos;
 
 final class Nearby {
     final DistanceQueue candidates;
@@ -62,14 +62,14 @@ final class Nearby {
         while (vertical != 0) {
             int py = --vertical == 0 ? y + 1 : y - 1;
             if (visited.visit(minX + 2, py, minZ + 2)) {
-                pos.setPos(minX + 2, py, minZ + 2);
+                pos.set(minX + 2, py, minZ + 2);
                 return true;
             }
         }
         for (int i = 0; i < 32 && y <= maxY; i++) {
             long rejected = filter == null ? 0 : filter.rejected(x, y, z);
             int known = visited.visitRun(x, y, z, maxX - x + 1, rejected);
-            if (known == 0) pos.setPos(x, y, z);
+            if (known == 0) pos.set(x, y, z);
             x += known == 0 ? 1 : known;
             if (x > maxX) {
                 x = minX;

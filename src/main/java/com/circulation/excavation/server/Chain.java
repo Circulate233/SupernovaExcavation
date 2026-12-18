@@ -2,40 +2,32 @@ package com.circulation.excavation.server;
 
 import com.circulation.excavation.Settings;
 import com.circulation.excavation.api.IRightClickHandler;
+import com.circulation.excavation.interaction.BucketFill;
 import com.circulation.excavation.interaction.Interactions;
 import com.circulation.excavation.selection.TargetBatch;
 import com.circulation.excavation.selection.Tools;
 import com.circulation.excavation.selection.Traversal;
-import net.minecraft.block.Block;
-import net.minecraft.block.BlockCommandBlock;
-import net.minecraft.block.BlockDoublePlant;
-import net.minecraft.block.BlockOre;
-import net.minecraft.block.BlockRedstoneOre;
-import net.minecraft.block.BlockStone;
-import net.minecraft.block.BlockStructure;
-import net.minecraft.block.state.IBlockState;
-import net.minecraft.entity.player.EntityPlayerMP;
-import net.minecraft.item.ItemAxe;
-import net.minecraft.item.ItemPickaxe;
-import net.minecraft.item.ItemShears;
-import net.minecraft.item.ItemSpade;
-import net.minecraft.item.ItemStack;
-import net.minecraft.tileentity.TileEntity;
-import net.minecraft.util.EnumActionResult;
-import net.minecraft.util.EnumFacing;
-import net.minecraft.util.EnumHand;
-import net.minecraft.util.FoodStats;
-import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.Vec3d;
-import net.minecraft.world.EnumDifficulty;
-import net.minecraft.world.chunk.Chunk;
-import net.minecraftforge.common.ForgeHooks;
-import net.minecraftforge.common.MinecraftForge;
-import net.minecraftforge.event.ForgeEventFactory;
-import net.minecraftforge.event.entity.player.PlayerInteractEvent;
-import net.minecraftforge.event.world.BlockEvent;
-import net.minecraftforge.fml.common.eventhandler.Event;
-import org.jetbrains.annotations.Nullable;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.util.TriState;
+import net.minecraft.world.Difficulty;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.food.FoodData;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.DoublePlantBlock;
+import net.minecraft.world.level.block.GameMasterBlock;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
+import net.minecraft.world.level.chunk.LevelChunk;
+import net.neoforged.neoforge.common.CommonHooks;
+import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.EventHooks;
+import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
+import net.neoforged.neoforge.event.level.block.BreakBlockEvent;
+import org.jspecify.annotations.Nullable;
 
 final class Chain extends Task {
     final Traversal search;
@@ -54,7 +46,7 @@ final class Chain extends Task {
     private long deliveryNanos;
     private long lastSlice = Long.MIN_VALUE;
 
-    Chain(EntityPlayerMP player, Traversal search, Settings.Server config, @Nullable Tools.Cache checks) {
+    Chain(ServerPlayer player, Traversal search, Settings.Server config, Tools.@Nullable Cache checks) {
         super(player, search.access);
         this.checks = checks;
         this.search = search;
@@ -62,8 +54,8 @@ final class Chain extends Task {
         history = search.handler == null ? new History(player) : null;
         drops = new Drops(player, config.spawnDrops);
         deliveryNanos = config.spawnDrops ? 250000L : 5000L;
-        slot = player.inventory.currentItem;
-        tool = player.getHeldItemMainhand();
+        slot = player.getInventory().getSelectedSlot();
+        tool = player.getMainHandItem();
     }
 
     private static double average(double previous, long elapsed, int count) {
@@ -71,7 +63,7 @@ final class Chain extends Task {
         return previous == 0 ? current : previous * 0.75 + current * 0.25;
     }
 
-    static boolean single(EntityPlayerMP player, BlockPos pos, IBlockState state, EnumFacing face, boolean entities) {
+    static boolean single(ServerPlayer player, BlockPos pos, BlockState state, Direction face, boolean entities) {
         Drops drops = new Drops(player, entities);
         drops.begin();
         try {
@@ -86,7 +78,7 @@ final class Chain extends Task {
 
     @Override
     boolean valid() {
-        return samePlayer() && slot == player.inventory.currentItem && player.getHeldItemMainhand() == tool
+        return samePlayer() && slot == player.getInventory().getSelectedSlot() && player.getMainHandItem() == tool
             && (mode.isCreative() || Tools.hasResources(player, tool, config));
     }
 
@@ -95,10 +87,10 @@ final class Chain extends Task {
         return tick >= retry;
     }
 
-    boolean start(WorldBatch batch, int experience, long tick) {
+    boolean start(WorldBatch batch, long tick) {
         boolean started;
         try {
-            started = operate(batch, search.origin, search.state, true, experience);
+            started = operate(batch, search.origin, search.state, true);
         } finally {
             drops.flush();
         }
@@ -157,8 +149,8 @@ final class Chain extends Task {
                     done = true;
                     break;
                 }
-                IBlockState state = targets.state();
-                operate(batch, targets.remove(), state, false, 0);
+                BlockState state = targets.state();
+                operate(batch, targets.remove(), state, false);
                 if (drops.blocked()) break;
                 reserve = Math.min(maximum, deliveryNanos * drops.deliveries());
             }
@@ -182,33 +174,32 @@ final class Chain extends Task {
         return !done;
     }
 
-    private boolean operate(WorldBatch batch, BlockPos pos, IBlockState state, boolean first, int experience) {
-        Chunk chunk = access.chunk(pos);
+    private boolean operate(WorldBatch batch, BlockPos pos, BlockState state, boolean first) {
+        LevelChunk chunk = access.chunk(pos);
         if (chunk == null || !access.neighborsLoaded(pos) || !allowed(pos, search.face, tool)) return false;
-        IBlockState current = chunk.getBlockState(pos);
+        BlockState current = chunk.getBlockState(pos);
         if (first ? !state.equals(current) : !search.stillMatches(pos, state, current)) return false;
         state = current;
-        if (search.handler != null) return interact(pos, state, chunk);
+        if (search.handler != null) return interact(pos, state, chunk, first);
         Tools.Mining mining = checks.check(player, pos, state);
         if (mining == Tools.Mining.DENIED) return false;
         boolean useTool = mining == Tools.Mining.TOOL && !tool.isEmpty();
         Block block = state.getBlock();
-        if ((block instanceof BlockCommandBlock || block instanceof BlockStructure) && !player.canUseCommandBlock())
+        if (block instanceof GameMasterBlock && !player.canUseGameMasterBlocks() || player.blockActionRestricted(access.world, pos, mode))
             return false;
         if (!first) {
-            BlockEvent.BreakEvent event = new BlockEvent.BreakEvent(access.world, pos, state, player);
-            if (MinecraftForge.EVENT_BUS.post(event)) return false;
-            experience = event.getExpToDrop();
+            BreakBlockEvent event = new BreakBlockEvent(access.world, pos, state, player);
+            if (NeoForge.EVENT_BUS.post(event).isCanceled()) return false;
         }
-        IBlockState pair = null;
-        if (block instanceof BlockDoublePlant) {
+        BlockState pair = null;
+        if (block instanceof DoublePlantBlock) {
             BlockPos other = Traversal.partner(pos, state);
             pair = access.state(other);
             if (pair == null || pair.getBlock() != block || !allowed(other, search.face, tool)
-                || pair.getValue(BlockDoublePlant.HALF) == state.getValue(BlockDoublePlant.HALF)
-                || MinecraftForge.EVENT_BUS.post(new BlockEvent.BreakEvent(access.world, other, pair, player))
+                || pair.getValue(DoublePlantBlock.HALF) == state.getValue(DoublePlantBlock.HALF)
+                || NeoForge.EVENT_BUS.post(new BreakBlockEvent(access.world, other, pair, player)).isCanceled()
                 || !pair.equals(access.state(other))) return false;
-            if (state.getValue(BlockDoublePlant.HALF) == BlockDoublePlant.EnumBlockHalf.UPPER) {
+            if (state.getValue(DoublePlantBlock.HALF) == DoubleBlockHalf.UPPER) {
                 if (!access.current(pos, chunk, state)) return false;
                 pair = state;
                 state = chunk.getBlockState(other);
@@ -223,103 +214,86 @@ final class Chain extends Task {
         }
         int extra;
         boolean success;
-        FoodStats stats = player.getFoodStats();
-        float before = stats.foodExhaustionLevel;
+        FoodData stats = player.getFoodData();
+        float before = stats.exhaustionLevel;
         drops.begin();
         try {
-            boolean startHook = useTool && (first || tool.getItem() instanceof ItemShears);
-            if (startHook && tool.getItem().onBlockStartBreak(tool, pos, player)) {
-                success = !state.equals(chunk.getBlockState(pos));
-                experience = 0;
-            } else {
-                success = (!startHook || access.current(pos, chunk, state)) && remove(batch, pos, chunk, state, useTool);
-            }
+            success = remove(batch, pos, chunk, state, useTool, first);
         } finally {
             extra = drops.end();
         }
         if (!success) return false;
         if (!mode.isCreative()) {
-            float delta = stats.foodExhaustionLevel - before;
-            stats.foodExhaustionLevel = before + Math.max(0F, delta - 0.005F);
+            float delta = stats.exhaustionLevel - before;
+            stats.exhaustionLevel = before + Math.max(0F, delta - 0.005F);
             if (config.exhaustionThousandths > 0) consume(stats);
         }
-        if (first) access.world.playEvent(player, 2001, pos, Block.getStateId(state));
-        int total = mode.isCreative() ? 0 : extra + (experience > 0
-            && access.world.getGameRules().getBoolean("doTileDrops") ? experience : 0);
+        int total = mode.isCreative() ? 0 : extra;
         if (total > 0) Experience.give(player, total);
         history.record(pos, state, pair, material, total);
         return true;
     }
 
-    private void consume(FoodStats stats) {
-        float amount = config.exhaustionThousandths / 1000F;
-        if (stats.foodExhaustionLevel > 4F) drain(stats);
-        if (amount + stats.foodExhaustionLevel > 40F) {
-            player.addExhaustion(amount - 20F);
-            drain(stats);
-            amount = 20F;
-        }
-        player.addExhaustion(amount);
-        drain(stats);
-    }
-
-    private void drain(FoodStats stats) {
-        while (stats.foodExhaustionLevel > 4F) {
-            stats.foodExhaustionLevel -= 4F;
-            if (stats.foodSaturationLevel > 0F)
-                stats.foodSaturationLevel = Math.max(0F, stats.foodSaturationLevel - 1F);
-            else if (access.world.getDifficulty() != EnumDifficulty.PEACEFUL)
+    private void consume(FoodData stats) {
+        if (player.getAbilities().invulnerable) return;
+        float exhaustion = stats.exhaustionLevel + config.exhaustionThousandths / 1000F;
+        while (exhaustion > 4F) {
+            exhaustion -= 4F;
+            if (stats.getSaturationLevel() > 0) stats.setSaturation(Math.max(0, stats.getSaturationLevel() - 1));
+            else if (access.world.getDifficulty() != Difficulty.PEACEFUL)
                 stats.setFoodLevel(Math.max(0, stats.getFoodLevel() - 1));
         }
+        stats.exhaustionLevel = exhaustion;
     }
 
-    private ItemStack harvestTool(Block block) {
-        Class<?> type = block.getClass();
-        if (type != Block.class && type != BlockStone.class && type != BlockOre.class
-            && type != BlockRedstoneOre.class) return tool.copy();
-        Class<?> item = tool.getItem().getClass();
-        if (item != ItemPickaxe.class && item != ItemAxe.class && item != ItemSpade.class) return tool.copy();
-        if (snapshot.isEmpty() || snapshot.getItem() != tool.getItem() || snapshot.getCount() != tool.getCount()
-            || !ItemStack.areItemStackTagsEqual(snapshot, tool)) return snapshot = tool.copy();
-        if (snapshot.getItemDamage() != tool.getItemDamage()) snapshot.setItemDamage(tool.getItemDamage());
-        snapshot.setAnimationsToGo(tool.getAnimationsToGo());
-        return snapshot;
+    private ItemStack harvestTool(BlockState state) {
+        if (!Placement.isStatic(state) || !tool.getItem().getClass().getName().startsWith("net.minecraft.world.item.")) return tool.copy();
+        if (!snapshot.isEmpty() && snapshot.is(tool.getItem()) && snapshot.getCount() == tool.getCount()) {
+            if (tool.isDamageableItem()) snapshot.setDamageValue(tool.getDamageValue());
+            if (ItemStack.isSameItemSameComponents(snapshot, tool)) return snapshot;
+        }
+        return snapshot = tool.copy();
     }
 
-    private boolean remove(WorldBatch batch, BlockPos pos, Chunk chunk, IBlockState state, boolean useTool) {
+    private boolean remove(WorldBatch batch, BlockPos pos, LevelChunk chunk, BlockState state, boolean useTool, boolean first) {
         Block block = state.getBlock();
         boolean creative = mode.isCreative();
-        TileEntity tile = block.hasTileEntity(state) ? access.world.getTileEntity(pos) : null;
+        BlockEntity tile = state.hasBlockEntity() ? access.world.getBlockEntity(pos) : null;
+        boolean direct = Placement.direct(pos, chunk, state);
+        if (!direct) state = block.playerWillDestroy(access.world, pos, state, player);
         ItemStack harvestedWith = ItemStack.EMPTY;
         if (!creative && useTool && !tool.isEmpty()) {
-            harvestedWith = harvestTool(block);
-            tool.onBlockDestroyed(access.world, state, pos, player);
+            harvestedWith = harvestTool(state);
+            tool.mineBlock(access.world, state, pos, player);
             if (tool.isEmpty()) {
-                ForgeEventFactory.onPlayerDestroyItem(player, harvestedWith, EnumHand.MAIN_HAND);
+                EventHooks.onPlayerDestroyItem(player, harvestedWith, InteractionHand.MAIN_HAND);
                 done = true;
             }
         }
         if (!access.current(pos, chunk, state)) return false;
-        if (Placement.direct(pos, chunk, state)) {
-            if (!Placement.removeStatic(access.world, pos, chunk, state, player, batch)) return false;
-        } else if (!block.removedByPlayer(state, access.world, pos, player, !creative)) return false;
-        block.onPlayerDestroy(access.world, pos, state);
-        if (!creative) drops.harvest(pos, state, tile, harvestedWith);
-        return !state.equals(chunk.getBlockState(pos));
+        if (direct) {
+            if (!Placement.removeStatic(access.world, pos, chunk, state, player, batch, first)) return false;
+        } else if (!state.onDestroyedByPlayer(access.world, pos, player, creative ? tool.copy() : harvestedWith.copy(), !creative, state.getFluidState())) return false;
+        block.destroy(access.world, pos, state);
+        if (chunk.getBlockState(pos) == state) return false;
+        if (!creative) block.playerDestroy(access.world, player, pos, state, tile, harvestedWith);
+        return true;
     }
 
-    private boolean interact(BlockPos pos, IBlockState state, Chunk chunk) {
+    private boolean interact(BlockPos pos, BlockState state, LevelChunk chunk, boolean first) {
         IRightClickHandler handler = search.handler;
         if (handler == null) return false;
-        EnumFacing face = search.face;
+        Direction face = search.face;
         if (!handler.preview(player, pos, state, face)) return false;
         drops.begin();
         try {
-            PlayerInteractEvent.RightClickBlock event = ForgeHooks.onRightClickBlock(player, EnumHand.MAIN_HAND,
-                pos, face, new Vec3d(pos).add(0.5, 0.5, 0.5));
-            if (event.isCanceled()) return event.getCancellationResult() == EnumActionResult.SUCCESS
+            if (first && handler != BucketFill.INSTANCE)
+                return handler.perform(player, pos, state, face);
+            PlayerInteractEvent.RightClickBlock event = CommonHooks.onRightClickBlock(player, InteractionHand.MAIN_HAND,
+                pos, Interactions.hit(pos, face));
+            if (event.isCanceled()) return event.getCancellationResult().consumesAction()
                 && !state.equals(access.state(pos));
-            if (event.getUseBlock() == Event.Result.DENY || event.getUseItem() == Event.Result.DENY
+            if (event.getUseBlock() == TriState.FALSE || event.getUseItem() == TriState.FALSE
                 || !valid() || !authorized(pos, chunk, state, face, tool)) return false;
             return handler.perform(player, pos, state, face);
         } finally {
